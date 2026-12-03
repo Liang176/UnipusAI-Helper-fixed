@@ -144,6 +144,8 @@ export interface TaskOrchestratorOptions {
   signal?: AbortSignal;
   /** 低分重做时平台给出的答案解析；非空时追加到 AI prompt 并禁用预取。 */
   retryHint?: string;
+  /** 未检测到题目时保持当前界面等待的毫秒数；0 表示不等待。 */
+  noQuestionWaitMs?: number;
 }
 
 export interface SolveV2Options {
@@ -169,6 +171,8 @@ export interface SolveV2Options {
   pageChangePollMs?: number;
   /** 低分重做时平台给出的答案解析。 */
   retryHint?: string;
+  /** 未检测到题目时保持当前界面等待的毫秒数；0 表示不等待。 */
+  noQuestionWaitMs?: number;
 }
 
 export interface SolveV2Result {
@@ -523,6 +527,14 @@ export class TaskOrchestrator {
       0,
       options.readyTimeoutMs ?? (isLayoutAvailable(doc.defaultView) ? 6000 : 0),
     );
+    // 自动化规则①：未检测到题目时保持当前界面等待后再检测（真实浏览器默认 3 分钟）。
+    // JSDOM/测试环境 isLayoutAvailable=false，且测试普遍显式传 readyTimeoutMs:0，
+    // 因此不会让单测挂起。
+    const noQuestionWaitMs = Math.max(
+      0,
+      options.noQuestionWaitMs ??
+        (isLayoutAvailable(doc.defaultView) ? this.config.no_question_wait_ms : 0),
+    );
 
     for (let page = 0; page < maxPages; page += 1) {
       if (this._stop(signal)) return { outcome: 'error', reason: '已停止' };
@@ -547,17 +559,43 @@ export class TaskOrchestrator {
           }
         }
         if (!questions.length) {
-          if (!incomplete && probe.nonAnswerContainers > 0 && !probe.needsAnswer) {
-            this._log('该页无需作答（未检测到作答控件），跳过并继续');
-            return { outcome: 'skipped_no_answer', pages, question_types: questionTypes };
+          // 自动化规则①：短等待后仍无题，保持当前界面继续等待（默认 180s），
+          // 每 1s 重新解析一次；期间一旦出现题目立即进入正常作答流程。
+          if (noQuestionWaitMs > 0 && !this._stop(signal)) {
+            const waitStart = this.now();
+            let lastProbe = probe;
+            this._log(
+              `未检测到题目，保持当前界面等待 ${Math.round(noQuestionWaitMs / 1000)}s 后重新检测`,
+              'warning',
+            );
+            while (this.now() - waitStart < noQuestionWaitMs && !this._stop(signal)) {
+              await this.sleepFn(Math.min(1000, noQuestionWaitMs - (this.now() - waitStart)));
+              questions = this.v2Parser.parseAll(doc);
+              incomplete = this.v2Parser.incomplete;
+              lastProbe = this.v2Parser.pageNeedsAnswer(doc);
+              if (questions.length) break;
+            }
+            probe = lastProbe;
+            if (questions.length) {
+              this._log('等待期间检测到题目，开始作答');
+            } else if (incomplete) {
+              this._log('页面存在未解析的交互容器，安全中止且不提交', 'error');
+              return { outcome: 'error', reason: '解析不完整', pages, question_types: questionTypes };
+            }
           }
-          this._log('未确认有可处理内容，保留任务为未完成', 'error');
-          return {
-            outcome: 'error',
-            reason: '未确认有可处理内容，保留任务为未完成',
-            pages,
-            question_types: questionTypes,
-          };
+          if (!questions.length) {
+            if (!incomplete && probe.nonAnswerContainers > 0 && !probe.needsAnswer) {
+              this._log('该页无需作答（未检测到作答控件），跳过并继续');
+              return { outcome: 'skipped_no_answer', pages, question_types: questionTypes };
+            }
+            this._log('未确认有可处理内容，保留任务为未完成', 'error');
+            return {
+              outcome: 'error',
+              reason: '未确认有可处理内容，保留任务为未完成',
+              pages,
+              question_types: questionTypes,
+            };
+          }
         }
         if (incomplete) {
           this._log('页面存在未解析的交互容器，安全中止且不提交', 'error');
@@ -797,6 +835,37 @@ export class TaskOrchestrator {
         this._log(`题目 ${question.number} 作答失败，保留未完成`, 'error');
         return { outcome: 'error', reason: `题目 ${question.number} 作答失败` };
       }
+
+      // 自动化规则②：开放题答案为空时，从可用答案池随机选取一个并重新写入。
+      // 只对「开放题 + 当前答案为空」生效，不覆盖官方答案或 AI 的有效答案。
+      if (
+        this.config.random_answer_on_open &&
+        !exactOfficialMode &&
+        textQuestionsToAnswer.some(
+          (question, index) =>
+            !String(answers[index] ?? '').trim() && this._isOpenQuestion(question),
+        )
+      ) {
+        let replaced = 0;
+        for (let index = 0; index < textQuestionsToAnswer.length; index += 1) {
+          const question = textQuestionsToAnswer[index];
+          if (String(answers[index] ?? '').trim() || !this._isOpenQuestion(question)) continue;
+          const picked = this._randomAvailableAnswer(question, official);
+          if (!picked) continue;
+          answers[index] = picked;
+          replaced += 1;
+        }
+        if (replaced) {
+          this._log(`开放题随机选取可用答案：${replaced} 题`, 'warning');
+          filled = await fillTextQuestions();
+          if (filled === null) return { outcome: 'error', reason: '已停止' };
+          if (filled < textQuestionsToAnswer.length) {
+            const question = textQuestionsToAnswer[filled];
+            this._log(`题目 ${question.number} 随机答案写入失败，保留未完成`, 'error');
+            return { outcome: 'error', reason: `题目 ${question.number} 作答失败` };
+          }
+        }
+      }
       answered += textQuestionsToAnswer.length;
 
       // 录音/口语题：未被 skip_record_mode 跳过但执行失败 → 保留未完成
@@ -968,6 +1037,57 @@ export class TaskOrchestrator {
     }
     if (RECORD_TYPES.has(name)) return false;
     return true;
+  }
+
+  /**
+   * 自动化规则②：开放性试题（无唯一客观答案）判定。
+   * 主观讨论、自由文本、简答/填空、口语文本属于开放题；选择题/判断/配对等不算。
+   */
+  private _isOpenQuestion(question: Question): boolean {
+    const name = questionTypeName(question);
+    const openTypes = new Set([
+      'TEXT',
+      'MY_VOICE_TEXT',
+      'DISCUSSION_BOARD',
+      'FILL_IN',
+      'LISTENING_FILL_IN',
+      'BANKED_CLOZE',
+    ]);
+    if (openTypes.has(name)) return true;
+    // 词库里存在候选答案但没有任何选项 → 仍视为开放题。
+    return !question.options?.length && questionAnswerCount(question) > 0;
+  }
+
+  /**
+   * 从「可用答案池」随机挑一个答案。池来源按顺序：
+   * 1) 官方答案接口 flat 中的非空项；2) 题目选项文本；3) 当前页面已收集的词库文本。
+   * 没有任何候选时返回空串，调用方保持原有「无答案」处理。
+   */
+  private _randomAvailableAnswer(
+    question: Question,
+    official: AnswerProviderLike | null,
+  ): string {
+    const pool: string[] = [];
+    if (official?.active && !official.abandoned && typeof official.peekAligned === 'function') {
+      const aligned = official.peekAligned(1, 64);
+      for (const group of aligned?.[1] ?? []) {
+        for (const item of group) {
+          const text = String(item ?? '').trim();
+          if (text) pool.push(text);
+        }
+      }
+    }
+    for (const option of question.options ?? []) {
+      const text = String(option?.text ?? '').trim();
+      if (text) pool.push(text);
+    }
+    for (const [english] of this.vocabStore.rows) {
+      const text = String(english ?? '').trim();
+      if (text) pool.push(text);
+    }
+    if (!pool.length) return '';
+    const index = Math.floor(Math.random() * pool.length) % pool.length;
+    return pool[index];
   }
 
   /** 纯自提交录音页：vocab / role_play / ORAL_ALOUD，逐条上传评分，无需点「提交」。 */

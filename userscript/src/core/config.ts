@@ -45,6 +45,13 @@ export const DEFAULT_CONFIG: UserConfig = {
   video_playback_rate: 2,
   exclude_ungraded: false,
   vocab_record_enabled: true,
+
+  no_question_wait_ms: 180000,
+  random_answer_on_open: true,
+  review_check_enabled: true,
+  review_check_max_rounds: 3,
+  alert_on_failure: true,
+  seek_media_to_end: true,
 };
 
 const TTS_ENGINES: readonly TtsEngine[] = ['openai', 'custom', 'off'];
@@ -148,6 +155,31 @@ export function validateConfig(raw: unknown): UserConfig {
     vocab_record_enabled: truthy(
       data.vocab_record_enabled ?? DEFAULT_CONFIG.vocab_record_enabled,
       DEFAULT_CONFIG.vocab_record_enabled,
+    ),
+
+    no_question_wait_ms: Math.max(
+      0,
+      Math.trunc(asNumber(data.no_question_wait_ms, DEFAULT_CONFIG.no_question_wait_ms)),
+    ),
+    random_answer_on_open: truthy(
+      data.random_answer_on_open ?? DEFAULT_CONFIG.random_answer_on_open,
+      DEFAULT_CONFIG.random_answer_on_open,
+    ),
+    review_check_enabled: truthy(
+      data.review_check_enabled ?? DEFAULT_CONFIG.review_check_enabled,
+      DEFAULT_CONFIG.review_check_enabled,
+    ),
+    review_check_max_rounds: Math.min(
+      10,
+      Math.max(0, Math.trunc(asNumber(data.review_check_max_rounds, DEFAULT_CONFIG.review_check_max_rounds))),
+    ),
+    alert_on_failure: truthy(
+      data.alert_on_failure ?? DEFAULT_CONFIG.alert_on_failure,
+      DEFAULT_CONFIG.alert_on_failure,
+    ),
+    seek_media_to_end: truthy(
+      data.seek_media_to_end ?? DEFAULT_CONFIG.seek_media_to_end,
+      DEFAULT_CONFIG.seek_media_to_end,
     ),
   };
 }
