@@ -91,4 +91,29 @@ describe('拖拽式 banked cloze 不被误判为词汇单选题', () => {
     );
     expect(values).toEqual(PHRASES);
   });
+
+  it('输入框写入失效时可用真实拖拽把选项落到对应空位', async () => {
+    const { win, doc } = setup();
+    const parser = new V2QuestionParser({ win });
+    const question = parser.parseAll(doc)[0];
+    let dragged = '';
+    for (const option of doc.querySelectorAll('[data-rbd-draggable-id^="options-"]')) {
+      option.addEventListener('mousedown', () => {
+        dragged = String(option.textContent ?? '').trim();
+      });
+    }
+    for (let index = 0; index < PHRASES.length; index += 1) {
+      const target = doc.querySelector(`[data-rbd-droppable-id="${index}"]`);
+      target?.addEventListener('mouseup', () => {
+        const input = [...doc.querySelectorAll('input')][index] as HTMLInputElement;
+        if (input) input.value = dragged;
+      });
+    }
+    const executor = new V2AnswerExecutor({ win, log: () => undefined });
+    expect(await executor._fillDndBankedCloze(question, PHRASES)).toBe(true);
+    const values = [...doc.querySelectorAll('input')].map(
+      (input) => (input as HTMLInputElement).value,
+    );
+    expect(values).toEqual(PHRASES);
+  });
 });

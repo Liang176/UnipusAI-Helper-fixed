@@ -387,7 +387,10 @@ export class V2AnswerExecutor {
       case 'FILL_IN':
         return this._fillFillIn(question, answer, signal);
       case 'BANKED_CLOZE':
-        return this._fillBankedCloze(question, answer, { exactOfficialMode: exact, signal });
+        return await this._fillBankedCloze(question, answer, {
+          exactOfficialMode: exact,
+          signal,
+        });
       case 'LISTENING_FILL_IN':
         return this._fillListeningFillIn(question, answer, signal, exact);
       case 'DROPDOWN_SELECT':
@@ -574,11 +577,76 @@ export class V2AnswerExecutor {
     return this._fillInputs(inputs, stripped, signal);
   }
 
-  _fillBankedCloze(
+  /** 从拖拽落点向上找唯一属于该空位的输入框。 */
+  private _blankInputFor(target: Element): HTMLInputElement | HTMLTextAreaElement | null {
+    let node: Element | null = target;
+    for (let depth = 0; node && depth < 6; depth += 1) {
+      const candidates = [...node.querySelectorAll('input, textarea')].filter(isTextInput);
+      if (candidates.length === 1) return candidates[0] as HTMLInputElement | HTMLTextAreaElement;
+      if (candidates.length > 1) return null;
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  /**
+   * react-beautiful-dnd 选词填空：普通 input 写入失败时的拖拽兜底。
+   * 备选项与空位都带 `data-rbd-*-id`，用真实鼠标事件把选项拖到对应空位，
+   * 并校验空位文本/输入框确实收到了答案。
+   */
+  async _fillDndBankedCloze(
+    question: Question,
+    values: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const root = asElement(question.element);
+    if (!root || !values.length) return false;
+    // 拖拽选项靠属性识别，不能依赖 JSDOM / 隐藏词池的可见性判断
+    const options = [...root.querySelectorAll('[data-rbd-draggable-id^="options-"]')];
+    const inputs = [...root.querySelectorAll('input, textarea')].filter(isTextInput);
+    if (options.length < values.length || inputs.length < values.length) return false;
+    const targets: Element[] = [];
+    for (let index = 0; index < values.length; index += 1) {
+      const direct =
+        root.querySelector(`[data-rbd-droppable-id="${index}"]`) ??
+        root.querySelector(`[data-scoop-index="${index}"]`);
+      const scoop = queryAll(root, '.fe-scoop, .comp-abs-input', this.win)[index] ?? null;
+      const target = direct ?? scoop;
+      if (!target) return false;
+      targets.push(target);
+    }
+    const used = new Set<Element>();
+    for (let index = 0; index < values.length; index += 1) {
+      const expected = cleanText(values[index]);
+      const option =
+        options.find(
+          (candidate) =>
+            !used.has(candidate) && cleanText(elementText(candidate)) === expected,
+        ) ??
+        options.find(
+          (candidate) =>
+            !used.has(candidate) && cleanText(elementText(candidate)).includes(expected),
+        );
+      if (!option) return false;
+      used.add(option);
+      if (!(await simulateDrag(option, targets[index], { win: this.win, signal }))) return false;
+      const target = targets[index];
+      // 页面模板把 `<div>` 塞进 `<span>`，浏览器会提前闭合 span；
+      // 输入框因此是 droppable 的上级兄弟节点，向上找到「只含一个输入框」的那层。
+      const input = inputs[index] ?? this._blankInputFor(target);
+      const landed =
+        cleanText((input as HTMLInputElement | null)?.value ?? '') === expected ||
+        cleanText(target.textContent ?? '').includes(expected);
+      if (!landed) return false;
+    }
+    return true;
+  }
+
+  async _fillBankedCloze(
     question: Question,
     answer: string,
     options: { exactOfficialMode?: boolean; signal?: AbortSignal } = {},
-  ): boolean {
+  ): Promise<boolean> {
     const inputs = inputList(question, this.win);
     if (!inputs.length) return false;
     const expected = Math.max(inputs.length, questionAnswerCount(question));
@@ -598,7 +666,9 @@ export class V2AnswerExecutor {
       }
       return stripGivenPrefix(String(blankOf(question, index).hint ?? ''), next);
     });
-    return this._fillInputs(inputs, rewritten, options.signal);
+    if (this._fillInputs(inputs, rewritten, options.signal)) return true;
+    // 拖拽题的 React state 未必跟随 input.value；输入写入失败时再用真实拖拽兜底。
+    return this._fillDndBankedCloze(question, rewritten, options.signal);
   }
 
   _fillListeningFillIn(
