@@ -528,7 +528,7 @@ export class TaskOrchestrator {
       0,
       options.readyTimeoutMs ?? (isLayoutAvailable(doc.defaultView) ? 6000 : 0),
     );
-    // 自动化规则①：未检测到题目时保持当前界面等待后再检测（真实浏览器默认 3 分钟）。
+    // 自动化规则①：未检测到题目时保持当前界面等待后再检测（真实浏览器默认 1 分钟）。
     // JSDOM/测试环境 isLayoutAvailable=false，且测试普遍显式传 readyTimeoutMs:0，
     // 因此不会让单测挂起。
     const noQuestionWaitMs = Math.max(
@@ -560,7 +560,7 @@ export class TaskOrchestrator {
           }
         }
         if (!questions.length) {
-          // 自动化规则①：短等待后仍无题，保持当前界面继续等待（默认 180s），
+          // 自动化规则①：短等待后仍无题，保持当前界面继续等待（默认 60s），
           // 每 1s 重新解析一次；期间一旦出现题目立即进入正常作答流程。
           if (noQuestionWaitMs > 0 && !this._stop(signal)) {
             const waitStart = this.now();

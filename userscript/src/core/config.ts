@@ -46,11 +46,10 @@ export const DEFAULT_CONFIG: UserConfig = {
   exclude_ungraded: false,
   vocab_record_enabled: true,
 
-  no_question_wait_ms: 180000,
+  no_question_wait_ms: 60000,
   random_answer_on_open: true,
   review_check_enabled: true,
   review_check_max_rounds: 3,
-  alert_on_failure: true,
   seek_media_to_end: true,
 };
 
@@ -172,10 +171,6 @@ export function validateConfig(raw: unknown): UserConfig {
     review_check_max_rounds: Math.min(
       10,
       Math.max(0, Math.trunc(asNumber(data.review_check_max_rounds, DEFAULT_CONFIG.review_check_max_rounds))),
-    ),
-    alert_on_failure: truthy(
-      data.alert_on_failure ?? DEFAULT_CONFIG.alert_on_failure,
-      DEFAULT_CONFIG.alert_on_failure,
     ),
     seek_media_to_end: truthy(
       data.seek_media_to_end ?? DEFAULT_CONFIG.seek_media_to_end,
