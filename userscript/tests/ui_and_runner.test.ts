@@ -2482,6 +2482,40 @@ describe('AppRunner', () => {
     second.dispose();
   });
 
+  it('规则③ 题目无法完成时弹出提示窗口说明原因', async () => {
+    const session = new SessionStore({ now: () => 1000 });
+    session.setTasks([makeTask({ id: 'task-fail', l1_title: 'Will fail', status: 'todo' })]);
+    session.startBatch('https://ucloud.unipus.cn/app/cmgt/resource-detail/1');
+    session.setActiveTask('task-fail', 0, '');
+
+    const player = createWindow(
+      '<!doctype html><html><body></body></html>',
+      'https://ucontent.unipus.cn/pc.html?courseResourceId=1#/course-v2:abc',
+    );
+    const alerts: string[] = [];
+    const failing = new FakeOrchestrator({
+      v2: [{ outcome: 'error', reason: '解析不完整' }],
+    });
+    const runner = new AppRunner({
+      win: player.win,
+      doc: player.doc,
+      config: makeConfig(),
+      session,
+      tabId: 'tab-alert',
+      orchestratorFactory: () => failing,
+      alertFn: (message) => alerts.push(message),
+      heartbeatMs: 0,
+      relayPollMs: 0,
+      playerReadyDelayMs: 0,
+    });
+    await runner.onPageReady();
+
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain('解析不完整');
+    expect(alerts[0]).toContain('任务无法完成');
+    runner.dispose();
+  });
+
   it('keeps failed tasks selected, skips them on resume and opens the next task', async () => {
     const session = new SessionStore({ now: () => 1000 });
     session.setTasks([

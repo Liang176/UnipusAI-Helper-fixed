@@ -214,6 +214,8 @@ export interface AppRunnerOptions {
   iframePollMs?: number;
   /** iframe 通信桥 `ping` 握手的整体超时（真实浏览器默认 20000ms）。 */
   bridgeReadyTimeoutMs?: number;
+  /** 题目无法完成时的提示回调；默认用页面 alert。测试可注入避免阻塞。 */
+  alertFn?: (message: string) => void;
   /** 单次 `ping` 的超时（默认 1200ms）。 */
   bridgePingTimeoutMs?: number;
   /** `ping` 重试间隔（默认 400ms）。 */
@@ -692,6 +694,7 @@ export class AppRunner {
   private readonly _win: (Window & typeof globalThis) | null;
   private readonly _doc: Document | null;
   private readonly _sleepFn: (ms: number) => Promise<void>;
+  private readonly _alertFn: (message: string) => void;
   private readonly _scanFn: (options: ScanTasksOptions) => Promise<CatalogTask[]>;
   private readonly _openTaskFn: (
     task: CatalogTask,
@@ -757,6 +760,20 @@ export class AppRunner {
     this._sleepFn =
       options.sleepFn ??
       ((ms: number) => (ms > 0 ? sleep(ms) : Promise.resolve()));
+    this._alertFn =
+      options.alertFn ??
+      ((message: string) => {
+        const win = this._win;
+        if (win && typeof win.alert === 'function') {
+          try {
+            win.alert(message);
+            return;
+          } catch {
+            // 某些环境禁用 alert，继续尝试日志。
+          }
+        }
+        this._logger.error(message);
+      });
     this._scanFn = options.scanFn ?? ((scanOptions) => scanTasks(scanOptions));
     this._openTaskFn =
       options.openTaskFn ??
@@ -1778,11 +1795,20 @@ export class AppRunner {
 
       this._session.markTaskFailed(taskId);
       this._session.setActiveTask('');
+      const reason = String(result.reason ?? '未知原因');
       this._logger.error(
-        `未确认完成，已保留勾选：${task.l1_title || task.display}${
-          result.reason ? `（${result.reason}）` : ''
-        }`,
+        `未确认完成，已保留勾选：${task.l1_title || task.display}（${reason}）`,
       );
+      // 自动化规则③：题目无法完成时弹出提示窗口说明原因，并退出当前任务。
+      // 退出后由批处理正常推进到下一项，不强制终止整个批次。
+      if (this._config.alert_on_failure) {
+        const taskName = task.l1_title || task.display;
+        try {
+          this._alertFn(`任务无法完成：${taskName}\n原因：${reason}\n\n当前任务已退出。`);
+        } catch {
+          // 弹窗失败不影响会话一致性。
+        }
+      }
       this.notify();
       return;
     }
