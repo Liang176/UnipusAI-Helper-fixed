@@ -40,6 +40,8 @@ export interface MediaSolverDeps {
   maxWaitSeconds?: number;
   stallAbortSeconds?: number;
   audioStallSeconds?: number;
+  /** 规则⑤：播放任务是否直接把进度条拖到末尾（默认 false，由编排器按配置注入）。 */
+  seekToEnd?: boolean;
 }
 
 export interface VideoTranscriptDeps {
@@ -387,6 +389,29 @@ export async function solveVideoQuestion(
   const doc = video.ownerDocument;
   const win = deps.win ?? doc.defaultView ?? null;
   const rate = 2.0;
+
+  // 自动化规则⑤：直接把进度条拖到末尾以满足完成条件。
+  // 先设置 currentTime，再派发 seeked/timeupdate 让播放器监听器同步状态；
+  // 随后的通用循环仍会处理拖动过程中弹出的题目并等待 ended。
+  if (deps.seekToEnd) {
+    const duration = mediaValue(video, 'duration');
+    if (duration > 0) {
+      try {
+        video.currentTime = Math.max(0, duration - 0.05);
+        const EventCtor = video.ownerDocument?.defaultView?.Event ?? Event;
+        try {
+          video.dispatchEvent(new EventCtor('seeked', { bubbles: true }));
+          video.dispatchEvent(new EventCtor('timeupdate', { bubbles: true }));
+        } catch {
+          // 事件派发失败不影响后续轮询。
+        }
+        log('   已将视频进度条拖至末尾');
+      } catch {
+        log('   拖动进度条失败，改回正常播放');
+      }
+    }
+  }
+
   setMediaProps(video, { muted: true, playbackRate: rate });
   // P2-4：首次 `play()` 被拒（自动播放策略 / `AbortError`）不上抛，
   // 降级为 warning 后进入下方停滞自愈循环（每 3s 重试，直到 `ended` 或 `stallAbortMs`）。
@@ -528,7 +553,22 @@ export async function solveAudioQuestion(
   let completed = 0;
   for (const audio of audios) {
     if (deps.signal?.aborted) return false;
-    setMediaProps(audio, { loop: false, playbackRate: 1, currentTime: 0 });
+    if (deps.seekToEnd) {
+      const duration = mediaValue(audio, 'duration');
+      if (duration > 0) {
+        try {
+          audio.currentTime = Math.max(0, duration - 0.05);
+          const EventCtor = audio.ownerDocument?.defaultView?.Event ?? Event;
+          audio.dispatchEvent(new EventCtor('seeked', { bubbles: true }));
+          audio.dispatchEvent(new EventCtor('timeupdate', { bubbles: true }));
+          log('   已将音频进度条拖至末尾');
+        } catch {
+          log('   拖动音频进度条失败，改回正常播放');
+        }
+      }
+    } else {
+      setMediaProps(audio, { loop: false, playbackRate: 1, currentTime: 0 });
+    }
     if (!(await playMedia(audio))) {
       log('   音频播放失败');
       return false;

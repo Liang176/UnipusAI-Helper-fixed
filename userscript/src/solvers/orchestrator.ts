@@ -1039,6 +1039,8 @@ export class TaskOrchestrator {
       signal: this._signal,
       transcriber: this.transcriber as never,
       parser: this.v2Parser,
+      // 规则⑤：播放任务直接拖进度条至末尾。
+      seekToEnd: this.config.seek_media_to_end,
     } as SpeakingDeps & Record<string, unknown>;
   }
 

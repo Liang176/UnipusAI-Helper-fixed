@@ -2,6 +2,7 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskOrchestrator } from '../src/solvers/orchestrator';
+import { solveVideoQuestion } from '../src/solvers/mediaSolvers';
 import { DEFAULT_CONFIG, validateConfig } from '../src/core/config';
 
 function createWindow(): Window & typeof globalThis {
@@ -126,6 +127,48 @@ describe('自动化任务流程规则', () => {
       randomSpy.mockRestore();
     }
     expect(submitted).toBe(true);
+  });
+
+  it('⑤ 播放任务把进度条拖到末尾并派发 seeked/timeupdate', async () => {
+    const win = createWindow();
+    const doc = win.document;
+    doc.body.innerHTML = '<div class="layoutBody-container"><video src="https://cdn/v.mp4"></video></div>';
+    const video = doc.querySelector('video') as HTMLVideoElement & {
+      duration?: number;
+      ended?: boolean;
+    };
+    Object.defineProperty(video, 'duration', { configurable: true, value: 120 });
+    Object.defineProperty(video, 'ended', { configurable: true, get: () => false });
+    video.play = async () => undefined;
+
+    const events: string[] = [];
+    video.addEventListener('seeked', () => events.push('seeked'));
+    video.addEventListener('timeupdate', () => events.push('timeupdate'));
+
+    let time = 0;
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (value: number) => { time = value; },
+    });
+
+    const result = await solveVideoQuestion(
+      {
+        number: 1, text: '', q_type: 'VIDEO',
+        element: doc.querySelector('.layoutBody-container')!,
+      },
+      {
+        win,
+        seekToEnd: true,
+        maxWaitSeconds: 0.1,
+        sleepFn: async () => undefined,
+      },
+    );
+
+    expect(time).toBeGreaterThan(119);
+    expect(events).toContain('seeked');
+    expect(events).toContain('timeupdate');
+    expect(result).toBe(false); // JSDOM 下 ended 恒 false，超时属预期
   });
 
   it('配置默认开启五条规则且等待时长为 3 分钟', () => {
