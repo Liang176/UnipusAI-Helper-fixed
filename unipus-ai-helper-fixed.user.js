@@ -4106,11 +4106,10 @@ ${question?.text ?? ""}`;
     video_playback_rate: 2,
     exclude_ungraded: false,
     vocab_record_enabled: true,
-    no_question_wait_ms: 18e4,
+    no_question_wait_ms: 6e4,
     random_answer_on_open: true,
     review_check_enabled: true,
     review_check_max_rounds: 3,
-    alert_on_failure: true,
     seek_media_to_end: true
   };
   var TTS_ENGINES = ["openai", "custom", "off"];
@@ -4210,10 +4209,6 @@ ${question?.text ?? ""}`;
       review_check_max_rounds: Math.min(
         10,
         Math.max(0, Math.trunc(asNumber(data.review_check_max_rounds, DEFAULT_CONFIG.review_check_max_rounds)))
-      ),
-      alert_on_failure: truthy(
-        data.alert_on_failure ?? DEFAULT_CONFIG.alert_on_failure,
-        DEFAULT_CONFIG.alert_on_failure
       ),
       seek_media_to_end: truthy(
         data.seek_media_to_end ?? DEFAULT_CONFIG.seek_media_to_end,
@@ -19294,7 +19289,6 @@ ${clean.slice(0, 2e3)}`;
     _win;
     _doc;
     _sleepFn;
-    _alertFn;
     _scanFn;
     _openTaskFn;
     _navigateFn;
@@ -19350,19 +19344,6 @@ ${clean.slice(0, 2e3)}`;
       this._win = resolveWin2(options.win);
       this._doc = resolveDoc(options.doc, this._win);
       this._sleepFn = options.sleepFn ?? ((ms) => ms > 0 ? sleep(ms) : Promise.resolve());
-      this._alertFn = options.alertFn ?? ((message) => {
-        const win = this._win;
-        const ua = String(win?.navigator?.userAgent ?? "");
-        const looksLikeJsdom = /jsdom/i.test(ua);
-        if (win && typeof win.alert === "function" && !looksLikeJsdom) {
-          try {
-            win.alert(message);
-            return;
-          } catch {
-          }
-        }
-        this._logger.error(message);
-      });
       this._scanFn = options.scanFn ?? ((scanOptions) => scanTasks(scanOptions));
       this._openTaskFn = options.openTaskFn ?? ((task, context) => openCatalogTask(task, {
         doc: context.doc,
@@ -20243,16 +20224,6 @@ ${clean.slice(0, 2e3)}`;
         this._logger.error(
           `未确认完成，已保留勾选：${task.l1_title || task.display}（${reason}）`
         );
-        if (this._config.alert_on_failure) {
-          const taskName = task.l1_title || task.display;
-          try {
-            this._alertFn(`任务无法完成：${taskName}
-原因：${reason}
-
-当前任务已退出。`);
-          } catch {
-          }
-        }
         this.notify();
         return;
       }
