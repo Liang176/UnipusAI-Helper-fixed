@@ -1187,6 +1187,13 @@ export class OpenAICompatibleClient {
     const stopRequested = options.stopRequested ?? this._stopRequested;
     let maxTokens = Math.max(Number(this.config.max_tokens ?? 0) || 0, 32768);
     let requestTokens = maxTokens;
+    // 回落 AI 时必须能在工作台日志里看到「真的发了请求、发给谁、用什么模型」。
+    // 只记 URL / 模型 / 长度，绝不打印 api_key。
+    this._log(
+      `AI请求: model=${String(this.config.model ?? '')} endpoint=${this._chatUrl()} ` +
+        `prompt=${prompt.length}字 材料=${this.materialMessages.length}份 历史=${this.conversationHistory.length}轮 ` +
+        `超时=${timeout}s 重试上限=${retryCount}`,
+    );
 
     for (let attempt = 0; attempt < retryCount; attempt += 1) {
       if (stopRequested()) return null;
@@ -1271,6 +1278,7 @@ export class OpenAICompatibleClient {
           this.conversationHistory.push({ role: 'assistant', content: answer });
           this.conversationHistory = this.conversationHistory.slice(-20);
         }
+        this._log(`AI响应成功（第 ${attempt + 1}/${retryCount} 次）：${answer.length} 字`);
         return answer;
       } catch (error) {
         if (screenshot && this._isImageUnsupportedError(error)) {
@@ -1286,7 +1294,11 @@ export class OpenAICompatibleClient {
           await this._sleep(delay);
         }
         const message = error instanceof Error ? error.message : String(error);
-        this._log(`AI调用失败: ${message.slice(0, 50)}`);
+        const status = error instanceof AiRequestError ? error.status : 0;
+        // 旧版只留 50 字，HTTP 401/404、模型名、余额错误全被截断，排障时等于黑盒。
+        this._log(
+          `AI调用失败（第 ${attempt + 1}/${retryCount} 次，HTTP ${status || '-'}）：${message.slice(0, 400)}`,
+        );
       }
     }
     return null;

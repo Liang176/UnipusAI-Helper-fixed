@@ -693,6 +693,7 @@ export class TaskOrchestrator {
       }
 
       const buildAiAnswers = async (): Promise<string[] | null> => {
+        this._log(`回落 AI：${needsAiQuestions.length} 道题需要 AI 作答`, 'warning');
         const preprocessed = await this._solvesMedia.preprocessAudioTranscriptIfNeeded({
           doc,
           win,
@@ -712,6 +713,9 @@ export class TaskOrchestrator {
         if (!preprocessed) return null;
         if (!retryHint) this._addPageContext(doc);
         const aiAnswers = await this._askV2Questions(needsAiQuestions, doc, options, signal);
+        this._log(
+          `AI 作答返回：${aiAnswers ? aiAnswers.filter((answer) => String(answer ?? '').trim()).length : 0}/${needsAiQuestions.length} 题有答案`,
+        );
         if (!aiAnswers) return null;
         const byQuestion = new Map<Question, string>();
         needsAiQuestions.forEach((question, index) => byQuestion.set(question, aiAnswers[index] ?? ''));
