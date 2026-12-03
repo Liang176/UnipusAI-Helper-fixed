@@ -1310,20 +1310,34 @@ export class V2AnswerExecutor {
     const countBefore = this._commentCount(doc, countRe);
     if (!fillTextInputVerified(textarea, text, this.win)) return false;
 
-    const buttons = queryAll(
-      root,
-      'button.submit-btn, .btns-submit button, .ds-discussion-bottom-btns button, ' +
-        '.ds-discussion-bottom button, button.ant-btn-default, button',
-      this.win,
-    );
-    const publish = buttons.find((button) => {
-      const label = textOf(button).toLowerCase();
-      return label.includes('发布') || label.includes('submit');
-    });
+    // 真实讨论区的发布控件可能是 div/span/a（带 role=button 或纯 class），
+    // 且按钮常位于题目容器之外（整页 toolbar）。搜索范围必须覆盖整个文档。
+    const candidateSelector =
+      'button, [role="button"], [class*="submit"], [class*="publish"], ' +
+      '[class*="post"], [class*="send"], [class*="btn"], a';
+    const buttons = queryAll(doc, candidateSelector, this.win);
+    const publishLabels = /发布|发表|提交|回复|发送|submit|post|reply|send|确定|确认/i;
+    const publish =
+      buttons.find((button) => publishLabels.test(textOf(button))) ??
+      buttons.find((button) => {
+        const aria = button.getAttribute('aria-label') ?? '';
+        const title = button.getAttribute('title') ?? '';
+        return publishLabels.test(`${aria} ${title}`);
+      }) ??
+      buttons.find((button) => {
+        const cls = classOf(button).toLowerCase();
+        return cls.includes('publish') || cls.includes('submit') || cls.includes('post');
+      });
     if (!publish) {
-      this.log('  未找到讨论区发布按钮，保留未完成');
+      const candidates = buttons
+        .slice(0, 12)
+        .map((button) => `${button.tagName.toLowerCase()}[${classOf(button)}]:${textOf(button).slice(0, 12)}`);
+      this.log(
+        `  未找到讨论区发布按钮（候选 ${buttons.length} 个：${candidates.join(' | ')}），保留未完成`,
+      );
       return false;
     }
+    this.log(`  讨论区发布按钮：${publish.tagName.toLowerCase()}[${classOf(publish)}] ${textOf(publish).slice(0, 20)}`);
     this._postedDiscussionDocs.add(doc);
     if (!safeClick(publish, this.win) && !jsMouseClick(publish, this.win)) {
       this._postedDiscussionDocs.delete(doc);
