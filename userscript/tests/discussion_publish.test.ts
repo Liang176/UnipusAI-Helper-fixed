@@ -134,6 +134,38 @@ describe('讨论区发布按钮：真实页面形态', () => {
     expect(await executor.execute(makeQuestion(win, doc), 'An answer.')).toBe(true);
   });
 
+  it('外层工具栏含「发 布」文本时不能点容器，必须命中最内层发布控件', async () => {
+    const { win, doc } = makeDom(`
+      <div class="layoutBody-container">
+        <div class="ds-discussion-bottom"><textarea placeholder="请输入评论"></textarea></div>
+      </div>
+      <div class="ds-discussion-bottom-btns">
+        <span class="emoji-trigger">表情</span>
+        <span class="submit-btn">发 布</span>
+      </div>
+      <div>全部评论（0）</div>
+    `);
+    let wrapperClicked = false;
+    let posted = false;
+    doc.querySelector('.ds-discussion-bottom-btns')!.addEventListener('click', () => {
+      wrapperClicked = true;
+    });
+    doc.querySelector('.submit-btn')!.addEventListener('click', (event) => {
+      event.stopPropagation();
+      posted = true;
+      const all = [...doc.querySelectorAll('div')].find((n) =>
+        (n.textContent ?? '').startsWith('全部评论'),
+      );
+      if (all) all.textContent = '全部评论（1）';
+    });
+    const logs: string[] = [];
+    const executor = new V2AnswerExecutor({ win, log: (m: string) => logs.push(m) });
+    expect(await executor.execute(makeQuestion(win, doc), 'An answer.')).toBe(true);
+    expect(posted).toBe(true);
+    expect(wrapperClicked).toBe(false);
+    expect(logs.join('\n')).toContain('submit-btn');
+  });
+
   it('按钮文本含 submit（不区分大小写）也能命中', async () => {
     const { win, doc } = makeDom(`
       <div class="layoutBody-container">

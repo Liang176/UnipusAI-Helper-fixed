@@ -524,6 +524,8 @@ export class TaskOrchestrator {
     let lastSignature = String(options.pageSignature ?? '');
     let finalScore: number | null = null;
     let sawSkippedRecord = false;
+    // 提交已确认后页面进入只读态，复核不能再用输入框判空。
+    let submittedConfirmed = false;
     const readyTimeoutMs = Math.max(
       0,
       options.readyTimeoutMs ?? (isLayoutAvailable(doc.defaultView) ? 6000 : 0),
@@ -969,6 +971,7 @@ export class TaskOrchestrator {
             };
           }
           finalScore = readPageScore(doc);
+          submittedConfirmed = true;
         } else {
           this._log('未找到提交按钮，保留任务为未完成', 'error');
           return { outcome: 'error', reason: '未找到提交按钮', pages, question_types: questionTypes };
@@ -978,6 +981,8 @@ export class TaskOrchestrator {
       }
 
       // 自动化规则④：Review & check 阶段逐项复核，异常返回对应步骤修正后重检。
+      // 注意：提交已确认时只做「可观测项」记录，不再重填/重交——页面已进入只读态，
+      // 此时输入框多为空值，按空值重填必然误判并覆盖已提交的答卷。
       if (
         this.config.review_check_enabled &&
         autoSubmit &&
@@ -991,6 +996,7 @@ export class TaskOrchestrator {
           answers,
           fillTextQuestions,
           options,
+          submittedConfirmed,
           signal,
         );
         if (!reviewOk) {
@@ -1091,9 +1097,20 @@ export class TaskOrchestrator {
     answers: string[],
     fillTextQuestions: () => Promise<number | null>,
     options: SolveV2Options,
+    submitted = false,
     signal?: AbortSignal,
   ): Promise<boolean> {
+    if (submitted) {
+      const report = checkReviewItems(doc, questions.length, { submitted: true });
+      this._log(
+        `Review & check：答卷已提交，跳过重填复核（页面错误标记 ${report.wrongMarkers} 处）` +
+          `${report.wrongMarkers > 0 ? '，如需提高得分可手动重做' : ''}`,
+        report.wrongMarkers > 0 ? 'warning' : 'success',
+      );
+      return true;
+    }
     const maxRounds = Math.min(10, Math.max(1, this.config.review_check_max_rounds || 1));
+    let lastSignature = '';
     for (let round = 1; round <= maxRounds; round += 1) {
       if (this._stop(signal)) return false;
       const report = checkReviewItems(doc, questions.length);
@@ -1107,6 +1124,10 @@ export class TaskOrchestrator {
       }
 
       const steps = new Set(report.issues.map((issue) => issueToStep(issue)));
+      const signature = report.issues
+        .map((issue) => `${issue.kind}#${issue.index}`)
+        .sort()
+        .join('|');
       this._log(
         `Review & check 第 ${round}/${maxRounds} 轮发现 ${report.issues.length} 项异常：` +
           report.issues.map((issue) => `${issue.kind}#${issue.index} ${issue.detail}`).join('；'),
@@ -1116,6 +1137,12 @@ export class TaskOrchestrator {
         this._log('Review & check：题目结构异常，需返回解析步骤；保留未完成');
         return false;
       }
+      // 修正后异常项完全没变，说明修不动（页面结构不匹配或已锁定），不再空转。
+      if (signature === lastSignature) {
+        this._log('Review & check：修正后异常项无变化，停止重试', 'warning');
+        return false;
+      }
+      lastSignature = signature;
 
       if (steps.has('fill')) {
         const filled = await fillTextQuestions();
@@ -1153,7 +1180,7 @@ export class TaskOrchestrator {
         }
       }
 
-      await this.sleepFn(200);
+      await this.sleepFn(600);
     }
     this._log(`Review & check 复核超过 ${maxRounds} 轮仍未通过`, 'error');
     return false;

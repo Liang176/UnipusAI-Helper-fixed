@@ -26,6 +26,17 @@ export interface ReviewCheckResult {
   issues: ReviewIssue[];
   /** 检查到的题目节点数。 */
   questionCount: number;
+  /** 页面出现的错误答案标记数（仅作日志参考，已提交时不再据此重做）。 */
+  wrongMarkers: number;
+}
+
+export interface ReviewCheckOptions {
+  /**
+   * 提交是否已确认。
+   * 提交后页面常把答案区重渲染为空（或转成只读展示），
+   * 此时再按输入框判空会必然误判，必须跳过「答案/提交」类检查。
+   */
+  submitted?: boolean;
 }
 
 const REVIEW_MARKERS = [
@@ -81,9 +92,10 @@ export function detectReviewStage(doc: Document | null | undefined): boolean {
 export function checkReviewItems(
   doc: Document | null | undefined,
   expectedCount = 0,
+  options: ReviewCheckOptions = {},
 ): ReviewCheckResult {
   if (!doc?.body) {
-    return { inReview: false, issues: [], questionCount: 0 };
+    return { inReview: false, issues: [], questionCount: 0, wrongMarkers: 0 };
   }
   const inReview = detectReviewStage(doc);
   const nodes = queryAllSafe(
@@ -93,13 +105,19 @@ export function checkReviewItems(
   const questionCount = nodes.length;
   const issues: ReviewIssue[] = [];
   if (!inReview) {
-    return { inReview, issues, questionCount };
+    return { inReview, issues, questionCount, wrongMarkers: 0 };
   }
 
   const body = visibleText(doc);
   const wrongCount = (body.match(WRONG_RE) ?? []).length;
   const correctCount = (body.match(CORRECT_RE) ?? []).length;
   const pendingCount = (body.match(SUBMIT_PENDING_RE) ?? []).length;
+
+  // 已确认提交：页面进入只读/答案展示态，输入框通常被清空或重建。
+  // 此时任何「答案为空」「仍可提交」的判断都是误判，只保留可观测的错误标记供日志参考。
+  if (options.submitted) {
+    return { inReview, issues, questionCount, wrongMarkers: wrongCount };
+  }
 
   // ① 题目：期望数量与页面节点数不符。
   if (expectedCount > 0 && questionCount > 0 && questionCount < expectedCount) {
@@ -146,7 +164,7 @@ export function checkReviewItems(
     issues.push({ kind: 'submit', index: 0, detail: 'Review 阶段仍存在可点击的提交按钮' });
   }
 
-  return { inReview, issues, questionCount };
+  return { inReview, issues, questionCount, wrongMarkers: wrongCount };
 }
 
 /** 按异常类型返回应修正的步骤名（供调用方分派）。 */
