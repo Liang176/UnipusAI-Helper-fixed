@@ -29,6 +29,7 @@ import { Logger } from '../core/logger';
 import { sleep } from '../core/py';
 import { installVirtualMicHook, setBackgroundGuardEventAllowance } from '../browser/bootstrap';
 import {
+  excludeCompletedTasks,
   scanTasks,
   type ScanTasksOptions,
 } from '../browser/courseCatalog';
@@ -1206,7 +1207,7 @@ export class AppRunner {
 
       // 其余页面（目录 / 播放器无 resource / DOM 已渲染目录容器）一律直接尝试扫描：
       // Python 不看 URL，只找 DOM；扫不到再回落老版章节页。
-      const tasks = await this._scanFn({
+      const scanned = await this._scanFn({
         currentUnitOnly,
         doc: this._doc,
         win: this._win,
@@ -1216,6 +1217,31 @@ export class AppRunner {
       if (signal?.aborted) {
         this._logger.warn('扫描已停止');
         return { ok: false, error: '已停止' };
+      }
+      // 扫描后剔除已完成任务；低分（低于目标正确率）的保留，便于重做。
+      const filtered = excludeCompletedTasks(scanned, {
+        enabled: this._config.exclude_completed,
+        keepBelowScore: this._config.score_threshold,
+      });
+      const tasks = filtered.tasks;
+      if (filtered.dropped.length) {
+        this._logger.info(
+          `已剔除 ${filtered.dropped.length} 个已完成任务（可在设置中关闭「扫描排除已完成」）：` +
+            filtered.dropped
+              .slice(0, 8)
+              .map((task) => task.l1_title || task.display || '(未命名)')
+              .join('、') +
+            (filtered.dropped.length > 8 ? ' 等' : ''),
+        );
+      }
+      if (!tasks.length && filtered.dropped.length) {
+        const message = `扫描到的 ${filtered.dropped.length} 项任务均已完成，无需处理`;
+        this._session.setTasks([]);
+        this._session.setDirectoryUrl(currentHref(this._win));
+        this._session.setActiveTask('');
+        this._logger.success(message);
+        this._status = '就绪';
+        return { ok: true, tasks: [] };
       }
       if (!tasks.length) {
         const pageLabel = PAGE_LABELS[this._pageKind] ?? this._pageKind;

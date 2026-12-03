@@ -367,6 +367,61 @@ export function statusKey(text: string): TaskStatus {
   return 'unknown';
 }
 
+/**
+ * 已完成判定：状态文本解析为 `done`，或学习记录里的进度已经到 100。
+ *
+ * 只看这两种硬信号——`status` 为 `doing` / `todo` / `unknown` 一律不算完成，
+ * 避免把「未通过 / 重做 / 待完成」这类文案误判成已完成而漏做。
+ */
+export function isCompletedTask(
+  task: Pick<CatalogTask, 'status' | 'progress'>,
+): boolean {
+  if (task.status === 'done') return true;
+  const progress = task.progress;
+  return typeof progress === 'number' && Number.isFinite(progress) && progress >= 100;
+}
+
+export interface ExcludeCompletedOptions {
+  /** 为假时原样返回（不复制、不丢弃）。 */
+  enabled?: boolean;
+  /**
+   * 已完成的低分任务仍保留，便于重做：读到分数且低于该值时不剔除。
+   * 不传 / 非数字时按「完成即剔除」处理。
+   */
+  keepBelowScore?: number | null;
+}
+
+/**
+ * 扫描结果收敛：剔除已完成任务。
+ *
+ * 返回 `dropped` 供调用方记日志 / 展示，绝不静默吞掉任务。
+ */
+export function excludeCompletedTasks(
+  tasks: readonly CatalogTask[],
+  options: ExcludeCompletedOptions = {},
+): { tasks: CatalogTask[]; dropped: CatalogTask[] } {
+  if (!options.enabled) return { tasks: [...tasks], dropped: [] };
+  const threshold = options.keepBelowScore;
+  const hasThreshold = typeof threshold === 'number' && Number.isFinite(threshold);
+  const kept: CatalogTask[] = [];
+  const dropped: CatalogTask[] = [];
+  for (const task of tasks) {
+    if (!isCompletedTask(task)) {
+      kept.push(task);
+      continue;
+    }
+    const score = task.score;
+    const lowScore =
+      hasThreshold &&
+      typeof score === 'number' &&
+      Number.isFinite(score) &&
+      score < (threshold as number);
+    if (lowScore) kept.push(task);
+    else dropped.push(task);
+  }
+  return { tasks: kept, dropped };
+}
+
 /** `_format_task_display`。 */
 export function formatTaskDisplay(
   compulsory: boolean,
@@ -709,6 +764,10 @@ export interface ScanCourseDirectoryOptions {
   navigate?: (url: string) => void | Promise<void | Document>;
   isPublish?: boolean;
   enrich?: boolean;
+  /** 扫描结果剔除已完成任务（默认关闭，由调用方按配置显式打开）。 */
+  excludeCompleted?: boolean;
+  /** 已完成但分数低于该值的任务仍保留，便于重做。 */
+  keepBelowScore?: number | null;
 }
 
 export interface EnrichTaskGradingOptions {
@@ -1284,12 +1343,36 @@ export async function scanLegacyTabs(
 
 export interface ScanTasksOptions extends ScanCourseDirectoryOptions {}
 
+/** 剔除已完成任务并写日志；返回过滤后的列表。 */
+function applyCompletedFilter(
+  tasks: CatalogTask[],
+  options: ScanTasksOptions,
+): CatalogTask[] {
+  const { tasks: kept, dropped } = excludeCompletedTasks(tasks, {
+    enabled: options.excludeCompleted === true,
+    keepBelowScore: options.keepBelowScore,
+  });
+  if (!dropped.length) return kept;
+  emitCatalogLog(
+    options.logger,
+    `已剔除 ${dropped.length} 个已完成任务：${
+      dropped
+        .slice(0, 5)
+        .map((task) => task.l1_title || task.display)
+        .filter(Boolean)
+        .join('、') || '(未命名)'
+    }${dropped.length > 5 ? ' 等' : ''}`,
+  );
+  return kept;
+}
+
 /** `CourseCatalogMixin.scan_tasks` 的浏览器移植。 */
 export async function scanTasks(options: ScanTasksOptions = {}): Promise<CatalogTask[]> {
   const tabs = await scanCourseDirectory(options);
   if (tabs.length) {
-    emitCatalogLog(options.logger, `课程目录页发现 ${tabs.length} 个任务`);
-    return tabs;
+    const kept = applyCompletedFilter(tabs, options);
+    emitCatalogLog(options.logger, `课程目录页发现 ${kept.length} 个任务`);
+    return kept;
   }
   if (options.currentUnitOnly || options.signal?.aborted) return [];
   const legacy = await scanLegacyTabs(options.doc, {
@@ -1297,6 +1380,7 @@ export async function scanTasks(options: ScanTasksOptions = {}): Promise<Catalog
     signal: options.signal,
     sleepFn: options.sleepFn,
   });
-  emitCatalogLog(options.logger, `章节内部页发现 ${legacy.length} 个任务`);
-  return legacy;
+  const keptLegacy = applyCompletedFilter(legacy, options);
+  emitCatalogLog(options.logger, `章节内部页发现 ${keptLegacy.length} 个任务`);
+  return keptLegacy;
 }

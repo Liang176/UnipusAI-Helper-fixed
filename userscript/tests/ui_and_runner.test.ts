@@ -1795,17 +1795,66 @@ describe('AppRunner', () => {
 
     const result = await runner.scan();
     expect(result.ok).toBe(true);
-    expect(result.tasks).toHaveLength(3);
+    // 默认开启「扫描排除已完成」：task-1 已被剔除
+    expect(result.tasks?.map((task) => task.id)).toEqual(['task-0', 'task-2']);
     const snapshot = runner.snapshot();
-    expect(snapshot.tasks).toHaveLength(3);
+    expect(snapshot.tasks).toHaveLength(2);
     expect(snapshot.selectedIds).toEqual(['task-0']);
     expect(snapshot.status).toBe('就绪');
     expect(snapshot.operation).toBeNull();
     expect(snapshots.length).toBeGreaterThan(1);
 
     const persisted = new SessionStore();
-    expect(persisted.tasks).toHaveLength(3);
+    expect(persisted.tasks).toHaveLength(2);
     expect(persisted.state.directoryUrl).toContain('/resource-detail/');
+    runner.dispose();
+  });
+
+  it('keeps completed tasks when 扫描排除已完成 is turned off', async () => {
+    const { win, doc } = createWindow();
+    const tasks = [
+      makeTask({ id: 'task-0', l1_title: 'Required todo', is_compulsory: true, status: 'todo' }),
+      makeTask({ id: 'task-1', l1_title: 'Required done', is_compulsory: true, status: 'done' }),
+    ];
+    const runner = new AppRunner({
+      win,
+      doc,
+      config: makeConfig({ exclude_completed: false }),
+      scanFn: async () => tasks,
+      heartbeatMs: 0,
+      relayPollMs: 0,
+      playerReadyDelayMs: 0,
+    });
+
+    const result = await runner.scan();
+    expect(result.ok).toBe(true);
+    expect(result.tasks).toHaveLength(2);
+    expect(runner.snapshot().selectedIds).toEqual(['task-0']);
+    runner.dispose();
+  });
+
+  it('reports 全部已完成 instead of 没有找到课程任务 when everything is done', async () => {
+    const { win, doc } = createWindow();
+    const runner = new AppRunner({
+      win,
+      doc,
+      config: makeConfig(),
+      scanFn: async () => [
+        makeTask({ id: 'task-0', l1_title: 'Only done', status: 'done' }),
+      ],
+      heartbeatMs: 0,
+      relayPollMs: 0,
+      playerReadyDelayMs: 0,
+    });
+
+    const result = await runner.scan();
+    expect(result.ok).toBe(true);
+    expect(result.tasks).toEqual([]);
+    expect(runner.snapshot().status).toBe('就绪');
+    expect(runner.snapshot().tasks).toHaveLength(0);
+    expect(
+      runner.snapshot().logs.some((entry) => entry.message.includes('均已完成')),
+    ).toBe(true);
     runner.dispose();
   });
 

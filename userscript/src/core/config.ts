@@ -44,6 +44,7 @@ export const DEFAULT_CONFIG: UserConfig = {
   auto_submit: true,
   video_playback_rate: 2,
   exclude_ungraded: false,
+  exclude_completed: true,
   vocab_record_enabled: true,
 
   no_question_wait_ms: 60000,
@@ -150,6 +151,10 @@ export function validateConfig(raw: unknown): UserConfig {
     exclude_ungraded: truthy(
       data.exclude_ungraded ?? DEFAULT_CONFIG.exclude_ungraded,
       DEFAULT_CONFIG.exclude_ungraded,
+    ),
+    exclude_completed: truthy(
+      data.exclude_completed ?? DEFAULT_CONFIG.exclude_completed,
+      DEFAULT_CONFIG.exclude_completed,
     ),
     vocab_record_enabled: truthy(
       data.vocab_record_enabled ?? DEFAULT_CONFIG.vocab_record_enabled,

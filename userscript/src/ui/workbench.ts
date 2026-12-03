@@ -1129,6 +1129,13 @@ export class WorkbenchUI {
     );
     this._switchRow(
       group,
+      '扫描排除已完成',
+      'exclude_completed',
+      '剔除已完成任务',
+      '开启后扫描结果不含已完成任务；分数低于目标正确率的仍保留以便重做',
+    );
+    this._switchRow(
+      group,
       '词汇题录音',
       'vocab_record_enabled',
       '逐词跟读录音',

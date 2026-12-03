@@ -258,6 +258,8 @@ export interface UserConfig {
   auto_submit: boolean;
   video_playback_rate: number;
   exclude_ungraded: boolean;
+  /** 扫描时是否剔除「已完成」任务（低分待重做的仍保留）。 */
+  exclude_completed: boolean;
   /** 词汇跟读题是否逐词录音；关闭时直接翻到最后一词（不录音）。 */
   vocab_record_enabled: boolean;
 
