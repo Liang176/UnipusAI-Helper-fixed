@@ -12507,9 +12507,9 @@ ${children}
       '.pc-menu-node-name[title*="Review"], [title*="review" i], .answerPreview, [class*="answer-detail"], [class*="correct-answer"]'
     ).length > 0;
   }
-  function checkReviewItems(doc, expectedCount = 0) {
+  function checkReviewItems(doc, expectedCount = 0, options = {}) {
     if (!doc?.body) {
-      return { inReview: false, issues: [], questionCount: 0 };
+      return { inReview: false, issues: [], questionCount: 0, wrongMarkers: 0 };
     }
     const inReview = detectReviewStage(doc);
     const nodes = queryAllSafe(
@@ -12519,12 +12519,15 @@ ${children}
     const questionCount = nodes.length;
     const issues = [];
     if (!inReview) {
-      return { inReview, issues, questionCount };
+      return { inReview, issues, questionCount, wrongMarkers: 0 };
     }
     const body = visibleText(doc);
     const wrongCount = (body.match(WRONG_RE) ?? []).length;
     const correctCount = (body.match(CORRECT_RE) ?? []).length;
     const pendingCount = (body.match(SUBMIT_PENDING_RE) ?? []).length;
+    if (options.submitted) {
+      return { inReview, issues, questionCount, wrongMarkers: wrongCount };
+    }
     if (expectedCount > 0 && questionCount > 0 && questionCount < expectedCount) {
       issues.push({
         kind: "question",
@@ -12560,7 +12563,7 @@ ${children}
     if (stillSubmittable && expectedCount > 0) {
       issues.push({ kind: "submit", index: 0, detail: "Review 阶段仍存在可点击的提交按钮" });
     }
-    return { inReview, issues, questionCount };
+    return { inReview, issues, questionCount, wrongMarkers: wrongCount };
   }
   function issueToStep(issue) {
     if (issue.kind === "question") return "parse";
@@ -15698,14 +15701,21 @@ ${children}
       const buttons = queryAll6(doc, candidateSelector, this.win);
       const publishLabels = /发布|发表|提交|回复|发送|submit|post|reply|send|确定|确认/i;
       const noSpace = (value) => value.replace(/\s+/g, "");
-      const publish = buttons.find((button) => publishLabels.test(noSpace(textOf7(button)))) ?? buttons.find((button) => {
-        const aria = button.getAttribute("aria-label") ?? "";
-        const title = button.getAttribute("title") ?? "";
-        return publishLabels.test(noSpace(`${aria} ${title}`));
-      }) ?? buttons.find((button) => {
-        const cls = classOf3(button).toLowerCase();
-        return cls.includes("publish") || cls.includes("submit") || cls.includes("post");
-      });
+      const leaves = buttons.filter(
+        (button) => !buttons.some((other) => other !== button && button.contains(other))
+      );
+      const pick = (pool) => (
+        // 文本恰好是「发布/发表/提交」等单一词的控件优先，其次才是包含式匹配。
+        pool.find((button) => /^(发布|发表|提交|回复|发送|确定|确认|submit|post|send)$/i.test(noSpace(textOf7(button)))) ?? pool.find((button) => publishLabels.test(noSpace(textOf7(button)))) ?? pool.find((button) => {
+          const aria = button.getAttribute("aria-label") ?? "";
+          const title = button.getAttribute("title") ?? "";
+          return publishLabels.test(noSpace(`${aria} ${title}`));
+        }) ?? pool.find((button) => {
+          const cls = classOf3(button).toLowerCase();
+          return /(^|[-_\s])(publish|submit|post|send)([-_\s]|$)/.test(cls);
+        })
+      );
+      const publish = pick(leaves) ?? pick(buttons);
       if (!publish) {
         const candidates = buttons.slice(0, 12).map((button) => `${button.tagName.toLowerCase()}[${classOf3(button)}]:${textOf7(button).slice(0, 12)}`);
         this.log(
@@ -16610,6 +16620,7 @@ ${clean.slice(0, 2e3)}`;
       let lastSignature = String(options.pageSignature ?? "");
       let finalScore = null;
       let sawSkippedRecord = false;
+      let submittedConfirmed = false;
       const readyTimeoutMs = Math.max(
         0,
         options.readyTimeoutMs ?? (isLayoutAvailable(doc.defaultView) ? 6e3 : 0)
@@ -16999,6 +17010,7 @@ ${clean.slice(0, 2e3)}`;
               };
             }
             finalScore = readPageScore(doc);
+            submittedConfirmed = true;
           } else {
             this._log("未找到提交按钮，保留任务为未完成", "error");
             return { outcome: "error", reason: "未找到提交按钮", pages, question_types: questionTypes };
@@ -17014,6 +17026,7 @@ ${clean.slice(0, 2e3)}`;
             answers,
             fillTextQuestions,
             options,
+            submittedConfirmed,
             signal
           );
           if (!reviewOk) {
@@ -17096,8 +17109,17 @@ ${clean.slice(0, 2e3)}`;
      * 自动化规则④：Review & check 逐项检查 → 按异常类型返回对应步骤修正 → 重新检查。
      * @returns 是否最终通过复核
      */
-    async _reviewAndCorrect(doc, win, questions, answers, fillTextQuestions, options, signal) {
+    async _reviewAndCorrect(doc, win, questions, answers, fillTextQuestions, options, submitted = false, signal) {
+      if (submitted) {
+        const report = checkReviewItems(doc, questions.length, { submitted: true });
+        this._log(
+          `Review & check：答卷已提交，跳过重填复核（页面错误标记 ${report.wrongMarkers} 处）${report.wrongMarkers > 0 ? "，如需提高得分可手动重做" : ""}`,
+          report.wrongMarkers > 0 ? "warning" : "success"
+        );
+        return true;
+      }
       const maxRounds = Math.min(10, Math.max(1, this.config.review_check_max_rounds || 1));
+      let lastSignature = "";
       for (let round = 1; round <= maxRounds; round += 1) {
         if (this._stop(signal)) return false;
         const report = checkReviewItems(doc, questions.length);
@@ -17110,6 +17132,7 @@ ${clean.slice(0, 2e3)}`;
           return true;
         }
         const steps = new Set(report.issues.map((issue) => issueToStep(issue)));
+        const signature = report.issues.map((issue) => `${issue.kind}#${issue.index}`).sort().join("|");
         this._log(
           `Review & check 第 ${round}/${maxRounds} 轮发现 ${report.issues.length} 项异常：` + report.issues.map((issue) => `${issue.kind}#${issue.index} ${issue.detail}`).join("；"),
           "warning"
@@ -17118,6 +17141,11 @@ ${clean.slice(0, 2e3)}`;
           this._log("Review & check：题目结构异常，需返回解析步骤；保留未完成");
           return false;
         }
+        if (signature === lastSignature) {
+          this._log("Review & check：修正后异常项无变化，停止重试", "warning");
+          return false;
+        }
+        lastSignature = signature;
         if (steps.has("fill")) {
           const filled = await fillTextQuestions();
           if (filled === null || filled < questions.length) {
@@ -17152,7 +17180,7 @@ ${clean.slice(0, 2e3)}`;
             return false;
           }
         }
-        await this.sleepFn(200);
+        await this.sleepFn(600);
       }
       this._log(`Review & check 复核超过 ${maxRounds} 轮仍未通过`, "error");
       return false;
