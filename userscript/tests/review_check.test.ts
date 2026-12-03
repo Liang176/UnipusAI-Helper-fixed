@@ -52,6 +52,20 @@ describe('规则④ Review & check 逐项检查', () => {
     expect(report.issues.some((issue) => issue.kind === 'submit')).toBe(true);
   });
 
+  it('提交已确认后不再按输入框判空（页面转入只读态）', () => {
+    // 真实场景：官方答案已填入并提交成功，提交后答案区被重渲染为空，
+    // 旧逻辑据此判「答案输入为空」，3 轮后把已提交的任务误判为失败。
+    const doc = docOf(`
+      <div>正确答案</div>
+      <div class="question-reply"><input type="text" value=""></div>
+      <div class="question-reply"><input type="text" value=""></div>`);
+    const strict = checkReviewItems(doc, 2);
+    expect(strict.issues.length).toBeGreaterThan(0);
+    const lenient = checkReviewItems(doc, 2, { submitted: true });
+    expect(lenient.inReview).toBe(true);
+    expect(lenient.issues).toEqual([]);
+  });
+
   it('全部作答且有正确标记时复核通过', () => {
     const doc = docOf(`
       <div>查看解析</div>
