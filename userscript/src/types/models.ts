@@ -262,7 +262,7 @@ export interface UserConfig {
   vocab_record_enabled: boolean;
 
   // 自动化任务流程规则
-  /** 未检测到题目时保持当前界面等待的毫秒数（默认 180000 = 3 分钟）。 */
+  /** 未检测到题目时保持当前界面等待的毫秒数（默认 60000 = 1 分钟）。 */
   no_question_wait_ms: number;
   /** 开放题无确定答案时，是否从可用答案池随机选取一个提交。 */
   random_answer_on_open: boolean;
@@ -270,8 +270,6 @@ export interface UserConfig {
   review_check_enabled: boolean;
   /** Review & check 发现异常后允许的最大修正轮数。 */
   review_check_max_rounds: number;
-  /** 题目无法完成时是否弹出提示窗口说明原因。 */
-  alert_on_failure: boolean;
   /** 播放任务是否直接把进度条拖到末尾。 */
   seek_media_to_end: boolean;
 }
