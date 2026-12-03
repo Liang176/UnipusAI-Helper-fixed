@@ -1319,17 +1319,28 @@ export class V2AnswerExecutor {
     const publishLabels = /发布|发表|提交|回复|发送|submit|post|reply|send|确定|确认/i;
     // Unipus 把「发布」渲染成「发 布」（字间带空格），必须先去掉所有空白再匹配。
     const noSpace = (value: string): string => value.replace(/\s+/g, '');
-    const publish =
-      buttons.find((button) => publishLabels.test(noSpace(textOf(button)))) ??
-      buttons.find((button) => {
+    // 关键：底部工具栏（如 div.ds-discussion-bottom-btns）本身也含「发 布」文本，
+    // 若按文档顺序取第一个匹配就会点中容器，发布动作根本不会触发。
+    // 因此先剔除「内部还含其它候选控件」的祖先节点，只在叶子控件里挑。
+    const leaves = buttons.filter(
+      (button) => !buttons.some((other) => other !== button && button.contains(other)),
+    );
+    const pick = (
+      pool: Element[],
+    ): Element | undefined =>
+      // 文本恰好是「发布/发表/提交」等单一词的控件优先，其次才是包含式匹配。
+      pool.find((button) => /^(发布|发表|提交|回复|发送|确定|确认|submit|post|send)$/i.test(noSpace(textOf(button)))) ??
+      pool.find((button) => publishLabels.test(noSpace(textOf(button)))) ??
+      pool.find((button) => {
         const aria = button.getAttribute('aria-label') ?? '';
         const title = button.getAttribute('title') ?? '';
         return publishLabels.test(noSpace(`${aria} ${title}`));
       }) ??
-      buttons.find((button) => {
+      pool.find((button) => {
         const cls = classOf(button).toLowerCase();
-        return cls.includes('publish') || cls.includes('submit') || cls.includes('post');
+        return /(^|[-_\s])(publish|submit|post|send)([-_\s]|$)/.test(cls);
       });
+    const publish = pick(leaves) ?? pick(buttons);
     if (!publish) {
       const candidates = buttons
         .slice(0, 12)
