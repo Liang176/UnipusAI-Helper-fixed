@@ -1551,8 +1551,32 @@ export class V2QuestionParser {
     };
   }
 
+  /**
+   * 拖拽式选词填空（banked cloze）的硬特征。
+   *
+   * react-beautiful-dnd 的备选项同样使用 `.option`，若不在词汇题策略前排除，
+   * 整页会被误判成「单选词汇题」：`_parseBankedCloze` 永远不可达，
+   * 官方答案的 N 个子项也就无法与 N 个空位对齐，最终回落 AI。
+   */
+  private _isDndBankedCloze(container: Element): boolean {
+    if (
+      container.querySelector(
+        '.question-material-banked-cloze-reply, [data-rbd-droppable-id="options"], [data-rbd-draggable-id^="options-"]',
+      )
+    ) {
+      return true;
+    }
+    const scoopInputs = queryAllRaw(container, '.fe-scoop input:not([type="hidden"])');
+    const bankOptions = queryAllRaw(
+      container,
+      '.option-wrapper .option, .banked-options .option',
+    );
+    return scoopInputs.length >= 2 && bankOptions.length >= 2;
+  }
+
   private _parseVocabularyTest(container: Element, options: OptionItem[]): ParseResult | null {
     if (options.length < 2) return null;
+    if (this._isDndBankedCloze(container)) return null;
     if (isMultipleChoice(container, '', '')) return null;
     const title = cleanText(
       textOf(container.querySelector('.ques-title') ?? container).replace(/^\d+[.、)\]]\s*/, ''),
@@ -1685,9 +1709,9 @@ export class V2QuestionParser {
       ? scoopInputs
       : sortInputs(queryAll(container, FILL_INPUT_SELECTOR, this.win));
     if (!inputs.length) return null;
-    const banked = optionEls
-      .map((element) => textOf(element))
-      .filter(Boolean);
+    // `.option` 与配套的 `.option-placeholder` 文本相同，必须去重，
+    // 否则词池翻倍会让 AI/执行器把 8 个选项当成 16 个。
+    const banked = dedupeStrings(optionEls.map((element) => textOf(element)));
     if (!banked.length) return null;
 
     const blocks: string[] = [];
