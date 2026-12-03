@@ -307,7 +307,19 @@ async function verifyTaskOpened(
       if (navigating || openObserved(doc, win, hrefBefore, capture)) return true;
       if (poll.signal?.aborted) return false;
       const elapsed = poll.nowFn() - start;
-      if (elapsed >= verifyMs) return false;
+      if (elapsed >= verifyMs) {
+        // 播放器常在 verify 窗口刚过时才挂载：给一小段宽限期再确认一次，
+        // 避免把成功打开的任务误记为失败。
+        for (let grace = 0; grace < 4; grace += 1) {
+          if (navigating || openObserved(doc, win, hrefBefore, capture)) return true;
+          try {
+            await poll.sleepFn(NAV_POLL_INTERVAL_MS);
+          } catch {
+            return navigating;
+          }
+        }
+        return navigating || openObserved(doc, win, hrefBefore, capture);
+      }
       guard += 1;
       if (guard > 500) return false;
       if (!retried && elapsed >= retryAt) {
@@ -315,6 +327,13 @@ async function verifyTaskOpened(
         // 有的组件只绑在 mousedown/mouseup，或真实可点区域是整行
         safeClick(target.element, win);
         jsMouseClick(target.element, win);
+        // 部分单元把 onClick 绑在整行外层，点在 div.courses-unit_taskItemInnerLayout__* 上
+        // 不会冒泡到处理器；补点直接父节点与最近的可点击祖先。
+        if (target.element.parentElement) safeClick(target.element.parentElement, win);
+        const clickableAncestor = target.element.closest('[role="button"], li, .taskItem');
+        if (clickableAncestor && clickableAncestor !== target.element) {
+          safeClick(clickableAncestor, win);
+        }
         const retryAnchor =
           target.nameElement?.closest('a[href]') ??
           target.element.closest('a[href]') ??
