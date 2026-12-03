@@ -171,13 +171,14 @@ describe('自动化任务流程规则', () => {
     expect(result).toBe(false); // JSDOM 下 ended 恒 false，超时属预期
   });
 
-  it('配置默认开启五条规则且等待时长为 3 分钟', () => {
+  it('配置默认开启自动化规则且无题等待为 1 分钟', () => {
     const config = validateConfig({});
-    expect(config.no_question_wait_ms).toBe(180000);
+    expect(config.no_question_wait_ms).toBe(60000);
     expect(config.random_answer_on_open).toBe(true);
     expect(config.review_check_enabled).toBe(true);
     expect(config.review_check_max_rounds).toBe(3);
-    expect(config.alert_on_failure).toBe(true);
     expect(config.seek_media_to_end).toBe(true);
+    // 失败弹窗退出功能已取消，配置中不再保留该字段。
+    expect('alert_on_failure' in config).toBe(false);
   });
 });
