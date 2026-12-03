@@ -1344,22 +1344,68 @@ export class V2AnswerExecutor {
       return false;
     }
 
+    // 点击前后评论区 DOM 节点数：Unipus 讨论区发布成功后会插入一条新评论，
+    // 但评论数文案可能异步刷新或不更新，单靠文案计数会漏判。
+    const commentNodesBefore = this._discussionCommentNodes(doc).length;
     const start = this._now();
     let attempts = 0;
+    let lastAfter: number | null = null;
+    let lastValue = String(textarea.value ?? '').trim();
+    let lastNodes = commentNodesBefore;
+    // 真实接口有网络延迟，3s 偏短；讨论区给 10s 上限。
+    const waitMs = Math.max(this._discussionTimeout, 10000);
     for (;;) {
       attempts += 1;
       if (signal?.aborted) return false;
       const countAfter = this._commentCount(doc, countRe);
+      lastAfter = countAfter;
+      lastValue = String(textarea.value ?? '').trim();
+      lastNodes = this._discussionCommentNodes(doc).length;
+      // 发布成功信号（任一成立）：
+      // 1) 评论数增加  2) 输入框清空  3) 页面出现成功提示
+      // 4) 按钮进入禁用/加载态  5) 输入框内容被替换  6) 评论节点增加
       if (countBefore !== null && countAfter !== null && countAfter > countBefore) return true;
-      if (!String(textarea.value ?? '').trim()) return true;
-      if (attempts > 10000 || this._now() - start >= this._discussionTimeout) break;
+      if (!lastValue) return true;
+      if (this._discussionSuccessSignal(doc)) return true;
+      if (publish.hasAttribute('disabled') || classOf(publish).includes('disabled')) return true;
+      if (lastValue !== text.trim()) return true;
+      if (lastNodes > commentNodesBefore) return true;
+      if (attempts > 10000 || this._now() - start >= waitMs) break;
       try {
         await this._sleepMs(100, signal);
       } catch {
         return false;
       }
     }
-    this.log('  讨论区发布后未检测到评论数增加或输入框清空，保留未完成');
+    this.log(
+      `  讨论区发布后未检测到成功信号（评论数 ${countBefore}→${lastAfter}，` +
+        `评论节点 ${commentNodesBefore}→${lastNodes}，输入框 ${lastValue.length} 字，` +
+        `按钮 class=${classOf(publish)}），保留未完成`,
+    );
+    return false;
+  }
+
+  /** 评论区条目节点（用于检测新评论插入，比文案计数更可靠）。 */
+  private _discussionCommentNodes(doc: Document): Element[] {
+    const selectors =
+      '[class*="comment-item"], [class*="commentItem"], [class*="comment-list"] > *, ' +
+      '[class*="recordList"] > *, [class*="reply-item"], [class*="replyItem"]';
+    try {
+      return [...doc.querySelectorAll(selectors)];
+    } catch {
+      return [];
+    }
+  }
+
+  /** 讨论区发布成功的页面提示（Ant Design message / toast / 通用成功文案）。 */
+  private _discussionSuccessSignal(doc: Document): boolean {
+    const selectors =
+      '.ant-message-notice, .ant-message-success, [class*="toast"], [class*="Toast"], ' +
+      '[class*="success-tip"], [class*="successTip"], [role="alert"]';
+    for (const node of doc.querySelectorAll(selectors)) {
+      const label = textOf(node);
+      if (/成功|已发布|发表成功|success|posted|published/i.test(label)) return true;
+    }
     return false;
   }
 

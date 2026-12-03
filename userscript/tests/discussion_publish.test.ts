@@ -65,6 +65,38 @@ describe('讨论区发布按钮：真实页面形态', () => {
     expect(logs.join('\n')).toContain('候选');
   });
 
+  it('评论数不变但出现成功提示时判定发布成功', async () => {
+    const { win, doc } = makeDom(`
+      <div class="layoutBody-container">
+        <div class="ds-discussion-bottom"><textarea placeholder="请输入评论"></textarea></div>
+      </div>
+      <div class="btns-submit student-btns-submit">发 布</div>
+      <div>全部评论（0）</div>
+    `);
+    doc.querySelector('.student-btns-submit')!.addEventListener('click', () => {
+      const notice = doc.createElement('div');
+      notice.className = 'ant-message-notice';
+      notice.textContent = '发表成功';
+      doc.body.appendChild(notice);
+    });
+    const executor = new V2AnswerExecutor({ win, log: () => undefined });
+    expect(await executor.execute(makeQuestion(win, doc), 'An answer.')).toBe(true);
+  });
+
+  it('评论数不变但按钮进入禁用态时判定发布成功', async () => {
+    const { win, doc } = makeDom(`
+      <div class="layoutBody-container">
+        <div class="ds-discussion-bottom"><textarea placeholder="请输入评论"></textarea></div>
+      </div>
+      <div class="btns-submit student-btns-submit">发 布</div>
+      <div>全部评论（0）</div>
+    `);
+    const btn = doc.querySelector('.student-btns-submit')!;
+    btn.addEventListener('click', () => btn.setAttribute('disabled', 'true'));
+    const executor = new V2AnswerExecutor({ win, log: () => undefined });
+    expect(await executor.execute(makeQuestion(win, doc), 'An answer.')).toBe(true);
+  });
+
   it('按钮文本含 submit（不区分大小写）也能命中', async () => {
     const { win, doc } = makeDom(`
       <div class="layoutBody-container">
