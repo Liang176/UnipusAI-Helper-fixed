@@ -764,7 +764,10 @@ export class AppRunner {
       options.alertFn ??
       ((message: string) => {
         const win = this._win;
-        if (win && typeof win.alert === 'function') {
+        // JSDOM 等测试环境不实现 alert，调用会打印 not-implemented 噪音。
+        const ua = String(win?.navigator?.userAgent ?? '');
+        const looksLikeJsdom = /jsdom/i.test(ua);
+        if (win && typeof win.alert === 'function' && !looksLikeJsdom) {
           try {
             win.alert(message);
             return;

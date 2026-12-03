@@ -31,6 +31,7 @@ import {
 import { DEFAULT_CONFIG, isAiConfigured } from '../core/config';
 import { Logger } from '../core/logger';
 import { sleep } from '../core/py';
+import { checkReviewItems, detectReviewStage, issueToStep } from '../core/reviewCheck';
 import { shouldSkipPublishGroupFast, shouldSkipRecordQuestion } from '../core/recordSkip';
 import {
   findNextPageButton,
@@ -976,6 +977,35 @@ export class TaskOrchestrator {
         this._log('本页录音已逐条上传/评分，无需点击提交');
       }
 
+      // 自动化规则④：Review & check 阶段逐项复核，异常返回对应步骤修正后重检。
+      if (
+        this.config.review_check_enabled &&
+        autoSubmit &&
+        needsSubmit &&
+        this._inReviewStage(doc)
+      ) {
+        const reviewOk = await this._reviewAndCorrect(
+          doc,
+          win,
+          textQuestionsToAnswer,
+          answers,
+          fillTextQuestions,
+          options,
+          signal,
+        );
+        if (!reviewOk) {
+          this._log('Review & check 复核未通过，保留任务为未完成', 'error');
+          return {
+            outcome: 'error',
+            reason: 'Review & check 复核未通过',
+            pages,
+            question_types: questionTypes,
+            answered,
+          };
+        }
+        finalScore = readPageScore(doc) ?? finalScore;
+      }
+
       // 闪卡 / 自评等自提交页没有翻页语义；提交完（或手动模式）即结束本任务。
       break;
     }
@@ -1037,6 +1067,94 @@ export class TaskOrchestrator {
     }
     if (RECORD_TYPES.has(name)) return false;
     return true;
+  }
+
+  /** 当前页面是否处于 Review & check 阶段（延时读取避免循环依赖）。 */
+  private _inReviewStage(doc: Document): boolean {
+    try {
+      return detectReviewStage(doc);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 自动化规则④：Review & check 逐项检查 → 按异常类型返回对应步骤修正 → 重新检查。
+   * @returns 是否最终通过复核
+   */
+  private async _reviewAndCorrect(
+    doc: Document,
+    win: Window | null,
+    questions: Question[],
+    answers: string[],
+    fillTextQuestions: () => Promise<number | null>,
+    options: SolveV2Options,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const maxRounds = Math.min(10, Math.max(1, this.config.review_check_max_rounds || 1));
+    for (let round = 1; round <= maxRounds; round += 1) {
+      if (this._stop(signal)) return false;
+      const report = checkReviewItems(doc, questions.length);
+      if (!report.inReview) {
+        this._log('Review & check：当前页面已离开复核阶段，视为通过');
+        return true;
+      }
+      if (!report.issues.length) {
+        this._log(`Review & check 复核通过：${report.questionCount} 题`, 'success');
+        return true;
+      }
+
+      const steps = new Set(report.issues.map((issue) => issueToStep(issue)));
+      this._log(
+        `Review & check 第 ${round}/${maxRounds} 轮发现 ${report.issues.length} 项异常：` +
+          report.issues.map((issue) => `${issue.kind}#${issue.index} ${issue.detail}`).join('；'),
+        'warning',
+      );
+      if (steps.has('parse')) {
+        this._log('Review & check：题目结构异常，需返回解析步骤；保留未完成');
+        return false;
+      }
+
+      if (steps.has('fill')) {
+        const filled = await fillTextQuestions();
+        if (filled === null || filled < questions.length) {
+          this._log('Review & check：重填答案失败', 'error');
+          return false;
+        }
+      }
+
+      if (steps.has('submit')) {
+        const button = findVisibleSubmitButton(doc);
+        if (!button) {
+          this._log('Review & check：重新提交未找到提交按钮', 'error');
+          return false;
+        }
+        safeClick(button, win);
+        const completed = await waitForSubmitComplete({
+          doc,
+          win,
+          signal,
+          timeoutMs: options.submitTimeoutMs ?? 18000,
+          logger: (message: string) => this._log(message),
+          submitFn: () => {
+            const target = findVisibleSubmitButton(doc);
+            if (!target) return false;
+            return safeClick(target, win);
+          },
+          sleepFn: this._sleepWith(signal),
+          nowFn: this.now,
+          pollMs: 50,
+        });
+        if (!completed) {
+          this._log('Review & check：重新提交未被确认', 'error');
+          return false;
+        }
+      }
+
+      await this.sleepFn(200);
+    }
+    this._log(`Review & check 复核超过 ${maxRounds} 轮仍未通过`, 'error');
+    return false;
   }
 
   /**
