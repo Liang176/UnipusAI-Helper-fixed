@@ -1317,12 +1317,14 @@ export class V2AnswerExecutor {
       '[class*="post"], [class*="send"], [class*="btn"], a';
     const buttons = queryAll(doc, candidateSelector, this.win);
     const publishLabels = /发布|发表|提交|回复|发送|submit|post|reply|send|确定|确认/i;
+    // Unipus 把「发布」渲染成「发 布」（字间带空格），必须先去掉所有空白再匹配。
+    const noSpace = (value: string): string => value.replace(/\s+/g, '');
     const publish =
-      buttons.find((button) => publishLabels.test(textOf(button))) ??
+      buttons.find((button) => publishLabels.test(noSpace(textOf(button)))) ??
       buttons.find((button) => {
         const aria = button.getAttribute('aria-label') ?? '';
         const title = button.getAttribute('title') ?? '';
-        return publishLabels.test(`${aria} ${title}`);
+        return publishLabels.test(noSpace(`${aria} ${title}`));
       }) ??
       buttons.find((button) => {
         const cls = classOf(button).toLowerCase();
@@ -1338,20 +1340,22 @@ export class V2AnswerExecutor {
       return false;
     }
     this.log(`  讨论区发布按钮：${publish.tagName.toLowerCase()}[${classOf(publish)}] ${textOf(publish).slice(0, 20)}`);
+    // 必须在点击前采样：部分页面点击后同步改文案（发布→发布中/已发布）。
+    const publishLabelBefore = noSpace(textOf(publish));
+    const commentNodesBefore = this._discussionCommentNodes(doc).length;
     this._postedDiscussionDocs.add(doc);
     if (!safeClick(publish, this.win) && !jsMouseClick(publish, this.win)) {
       this._postedDiscussionDocs.delete(doc);
       return false;
     }
 
-    // 点击前后评论区 DOM 节点数：Unipus 讨论区发布成功后会插入一条新评论，
-    // 但评论数文案可能异步刷新或不更新，单靠文案计数会漏判。
-    const commentNodesBefore = this._discussionCommentNodes(doc).length;
+    // 评论区 DOM 节点数：发布成功后会插入新评论，但文案可能异步刷新，单靠计数会漏判。
     const start = this._now();
     let attempts = 0;
     let lastAfter: number | null = null;
     let lastValue = String(textarea.value ?? '').trim();
     let lastNodes = commentNodesBefore;
+    let lastLabel = publishLabelBefore;
     // 真实接口有网络延迟，3s 偏短；讨论区给 10s 上限。
     const waitMs = Math.max(this._discussionTimeout, 10000);
     for (;;) {
@@ -1361,15 +1365,18 @@ export class V2AnswerExecutor {
       lastAfter = countAfter;
       lastValue = String(textarea.value ?? '').trim();
       lastNodes = this._discussionCommentNodes(doc).length;
+      lastLabel = noSpace(textOf(publish));
       // 发布成功信号（任一成立）：
       // 1) 评论数增加  2) 输入框清空  3) 页面出现成功提示
-      // 4) 按钮进入禁用/加载态  5) 输入框内容被替换  6) 评论节点增加
+      // 4) 按钮进入禁用/加载态  5) 输入框内容被替换
+      // 6) 评论节点增加  7) 按钮文本变化（如「发布」→「发布中/已发布」或按钮消失）
       if (countBefore !== null && countAfter !== null && countAfter > countBefore) return true;
       if (!lastValue) return true;
       if (this._discussionSuccessSignal(doc)) return true;
       if (publish.hasAttribute('disabled') || classOf(publish).includes('disabled')) return true;
       if (lastValue !== text.trim()) return true;
       if (lastNodes > commentNodesBefore) return true;
+      if (publishLabelBefore && lastLabel !== publishLabelBefore) return true;
       if (attempts > 10000 || this._now() - start >= waitMs) break;
       try {
         await this._sleepMs(100, signal);
@@ -1380,7 +1387,7 @@ export class V2AnswerExecutor {
     this.log(
       `  讨论区发布后未检测到成功信号（评论数 ${countBefore}→${lastAfter}，` +
         `评论节点 ${commentNodesBefore}→${lastNodes}，输入框 ${lastValue.length} 字，` +
-        `按钮 class=${classOf(publish)}），保留未完成`,
+        `按钮 class=${classOf(publish)} 文本=${lastLabel}），保留未完成`,
     );
     return false;
   }

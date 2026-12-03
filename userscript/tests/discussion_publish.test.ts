@@ -97,6 +97,43 @@ describe('讨论区发布按钮：真实页面形态', () => {
     expect(await executor.execute(makeQuestion(win, doc), 'An answer.')).toBe(true);
   });
 
+  it('按钮文本渲染为「发 布」（字间空格）时按「发布」命中', async () => {
+    const { win, doc } = makeDom(`
+      <div class="layoutBody-container">
+        <div class="ds-discussion-bottom"><textarea placeholder="请输入评论"></textarea></div>
+      </div>
+      <div class="btns-submit student-btns-submit">发 布</div>
+      <div>全部评论（0）</div>
+    `);
+    let posted = false;
+    doc.querySelector('.student-btns-submit')!.addEventListener('click', () => {
+      posted = true;
+      const all = [...doc.querySelectorAll('div')].find((n) =>
+        (n.textContent ?? '').startsWith('全部评论'),
+      );
+      if (all) all.textContent = '全部评论（1）';
+    });
+    const executor = new V2AnswerExecutor({ win, log: () => undefined });
+    expect(await executor.execute(makeQuestion(win, doc), 'An answer.')).toBe(true);
+    expect(posted).toBe(true);
+  });
+
+  it('按钮文本由「发布」变为「已发布」时判定成功', async () => {
+    const { win, doc } = makeDom(`
+      <div class="layoutBody-container">
+        <div class="ds-discussion-bottom"><textarea placeholder="请输入评论"></textarea></div>
+      </div>
+      <div class="publish-btn">发布</div>
+      <div>全部评论（0）</div>
+    `);
+    const btn = doc.querySelector('.publish-btn')!;
+    btn.addEventListener('click', () => {
+      btn.textContent = '已发布';
+    });
+    const executor = new V2AnswerExecutor({ win, log: () => undefined });
+    expect(await executor.execute(makeQuestion(win, doc), 'An answer.')).toBe(true);
+  });
+
   it('按钮文本含 submit（不区分大小写）也能命中', async () => {
     const { win, doc } = makeDom(`
       <div class="layoutBody-container">
