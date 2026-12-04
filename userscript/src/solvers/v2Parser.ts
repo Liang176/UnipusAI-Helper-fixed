@@ -2060,6 +2060,77 @@ export class V2QuestionParser {
     return questions;
   }
 
+  /**
+   * 「材料 + 内联空位」改写练习（无词库）。
+   *
+   * 典型页面：`Directions: Replace do and make ... with alternative verbs`，
+   * 左侧是参考表格（`.layout-material-container`），右侧日记正文里插着 8 个
+   * `.fe-scoop` 空位。`_parseFillIn` 一看到材料容器就整体放弃，这类页原来只能
+   * 报「未解析的可交互容器：input」，白等 60 秒后被跳过。
+   *
+   * 与选词填空的区别：没有任何 `.option` / `[data-rbd-draggable-id]` 词库，
+   * 答案要从材料表格里自己挑，因此把材料原文一并塞进题干供模型对照。
+   */
+  private _parseMaterialFillIn(container: Element): ParseResult | null {
+    const doc = container.ownerDocument;
+    const reply = matchesAny(container, '.question-common-abs-reply')
+      ? container
+      : container.querySelector('.question-common-abs-reply');
+    if (!reply) return null;
+    const material =
+      container.querySelector('.layout-material-container') ??
+      doc.querySelector('.layout-material-container');
+    // 材料必须与作答区分离，否则「材料就是作答区」的页面会被重复解读。
+    if (!material || material.contains(reply) || reply.contains(material)) return null;
+    if (container.querySelector('textarea')) return null;
+    if (
+      container.querySelector(
+        '.option-wrapper .option, .banked-options .option, [data-rbd-draggable-id]',
+      )
+    ) {
+      return null;
+    }
+    const selector =
+      '.fe-scoop input:not([type="hidden"]), .comp-abs-input input:not([type="hidden"])';
+    let inputs = sortInputs(queryAll(reply, selector, this.win));
+    if (!inputs.length) inputs = sortInputs(queryAllRaw(reply, selector));
+    if (!inputs.length) return null;
+
+    // 用【空N】占位重排正文，保留空位前后的原句给模型判断词形/时态。
+    const clone = reply.cloneNode(true) as Element;
+    [...clone.querySelectorAll('input, textarea')].forEach((node, index) => {
+      node.replaceWith(` 【空${index + 1}】 `);
+    });
+    const body = cleanText(textOf(clone)).slice(0, 4000);
+    const reference = cleanText(textOf(material)).slice(0, 2500);
+    if (!body) return null;
+    const directions = directionTextOf(doc);
+    const parts = [
+      directions ? `【Directions】${directions}` : '',
+      reference ? `【参考材料】（答案从这里选，注意句子语法要求的词形）\n${reference}` : '',
+      `【题目】${body}`,
+    ].filter(Boolean);
+    return {
+      number: 0,
+      text: cleanText(parts.join('\n')),
+      q_type: QuestionType.FILL_IN,
+      element: container,
+      inputs,
+      blank_count: inputs.length,
+      directions,
+      banked_blanks: inputs.map((inp, index) => {
+        const leading = extractLeadingText(inp, container);
+        return {
+          index,
+          context: `${leading.leading} ___ ${leading.trailing}`.trim().slice(0, 200),
+          left_context: leading.leading,
+          right_context: leading.trailing,
+          hint: looksLikeGivenPrefix(leading.hint) ? leading.hint : '',
+        };
+      }),
+    };
+  }
+
   private _parseFillIn(container: Element): ParseResult {
     if (container.querySelector('.layout-material-container, textarea.question-textarea-content')) {
       return null;
@@ -2174,6 +2245,7 @@ export class V2QuestionParser {
       () => this._parseStandardChoice(container, directions),
       () => this._parseMyVoiceText(container),
       () => this._parseTextInput(container, directions),
+      () => this._parseMaterialFillIn(container),
       () => this._parseFillIn(container),
       () => this._parseGenericReply(container),
     ];
