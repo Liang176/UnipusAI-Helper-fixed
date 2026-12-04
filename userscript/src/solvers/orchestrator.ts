@@ -183,6 +183,12 @@ export interface SolveV2Result {
   question_types?: string[];
   pages?: number;
   answered?: number;
+  /**
+   * 末页属于「自提交页」（录音跟读 / 闪卡 / 自评 / 讨论区）：
+   * 分数由后台逐条入库，页面既没有提交按钮也没有总成绩，
+   * 调用方不应再花时间轮询成绩。
+   */
+  self_submitted?: boolean;
 }
 
 export interface SolveV3Options {
@@ -526,6 +532,8 @@ export class TaskOrchestrator {
     let sawSkippedRecord = false;
     // 提交已确认后页面进入只读态，复核不能再用输入框判空。
     let submittedConfirmed = false;
+    // 末页为自提交页（录音跟读 / 闪卡 / 自评 / 讨论区）：无提交按钮也无总成绩。
+    let selfSubmitted = false;
     const readyTimeoutMs = Math.max(
       0,
       options.readyTimeoutMs ?? (isLayoutAvailable(doc.defaultView) ? 6000 : 0),
@@ -914,6 +922,11 @@ export class TaskOrchestrator {
             questionTypeName(question),
           ),
         );
+      // 每翻一页都重置：只看「末页」是不是自提交页。
+      selfSubmitted = selfSubmittingOnly || selfSubmittingPage;
+      if (selfSubmitted) {
+        this._log('本页为自提交页（分数逐条入库，无页面总成绩），不轮询成绩', 'info');
+      }
 
       // P0-3 / P0-4：先找「下一题」，翻页成功就 continue；只有末页才提交。
       // 对齐 Python `12678-12706`，绝不在第 1 页就点提交。
@@ -1029,6 +1042,7 @@ export class TaskOrchestrator {
       pages,
       question_types: questionTypes,
       answered,
+      self_submitted: selfSubmitted,
     };
   }
 

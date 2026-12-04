@@ -227,6 +227,8 @@ interface SolveTaskResult {
   reason?: string;
   question_types?: string[];
   analysis?: string;
+  /** 末页为自提交页（录音跟读 / 闪卡 / 自评 / 讨论区），页面没有总成绩可读。 */
+  self_submitted?: boolean;
 }
 
 interface BridgeSolveResult {
@@ -1311,7 +1313,11 @@ export class AppRunner {
       }
       if (result.outcome === 'done') {
         const suffix =
-          typeof result.score === 'number' ? `，得分 ${result.score}` : '，本次未读到成绩';
+          typeof result.score === 'number'
+            ? `，得分 ${result.score}`
+            : result.self_submitted
+              ? '，本页无需计分'
+              : '，本次未读到成绩';
         this._logger.success(`当前页面处理完成${suffix}`);
         this._status = '就绪';
         return { ok: true };
@@ -1743,7 +1749,9 @@ export class AppRunner {
         );
         const recordFromPage =
           types.length === 0 && this._pageHasRecordQuestion(this._analysisDoc());
-        if (score === null && (recordFromTypes || recordFromPage)) {
+        // 自提交页（录音跟读 / 闪卡 / 自评 / 讨论区）分数逐条入库，页面没有总成绩：
+        // 再轮询 15×2s 也只会白等 30 秒，并留下误导性的「未读到成绩」。
+        if (score === null && (recordFromTypes || recordFromPage) && !result.self_submitted) {
           score = await this._pollRecordScore(signal);
         }
         const nonGradedTypes = new Set([
@@ -1792,7 +1800,12 @@ export class AppRunner {
           return;
         }
         this._session.markTaskDone(taskId, score, abnormal);
-        const scoreText = typeof score === 'number' ? `，得分 ${score}` : '，本次未读到成绩';
+        const scoreText =
+          typeof score === 'number'
+            ? `，得分 ${score}`
+            : result.self_submitted
+              ? '，本页无需计分'
+              : '，本次未读到成绩';
         this._logger.log(
           `已完成：${task.l1_title || task.display}${scoreText}${abnormal ? '（红标：得分异常）' : ''}`,
           abnormal ? 'warning' : 'success',
@@ -2216,6 +2229,7 @@ export class AppRunner {
       reason: result.reason,
       question_types: result.question_types ?? [],
       analysis: result.outcome === 'done' ? readAnswerAnalysis(doc) : '',
+      self_submitted: result.self_submitted === true,
     };
   }
 

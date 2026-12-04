@@ -1494,6 +1494,8 @@ describe('self-check / flashcard completion', () => {
     });
     const selfResult = await selfOrchestrator.solveV2Task({ doc: selfCheck.doc, win: selfCheck.win });
     expect(selfResult.outcome).toBe('done');
+    // 自提交页：调用方不必再轮询页面总成绩（这里永远不会有）。
+    expect(selfResult.self_submitted).toBe(true);
 
     const flashcard = createWindow(`
       <div class="layoutBody-container"><div class="vocContainer"><div class="vocActions">
@@ -1519,6 +1521,7 @@ describe('self-check / flashcard completion', () => {
       win: flashcard.win,
     });
     expect(flashResult.outcome).toBe('done');
+    expect(flashResult.self_submitted).toBe(true);
     expect(clicks).toBe(2);
   });
 });

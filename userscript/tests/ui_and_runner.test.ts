@@ -2479,6 +2479,62 @@ describe('AppRunner', () => {
     runner.dispose();
   });
 
+  it('skips score polling on self-submitting record pages (vocab follow-aloud)', async () => {
+    const session = new SessionStore({ now: () => 1000 });
+    session.setTasks([
+      makeTask({ id: 'task-0', l1_title: 'Vocabulary', status: 'todo', is_scored: true }),
+    ]);
+    session.startBatch('https://ucloud.unipus.cn/app/cmgt/resource-detail/1');
+    session.setActiveTask('task-0', 0, '');
+    session.save();
+
+    const { win, doc } = createWindow(
+      '<!doctype html><html><body></body></html>',
+      'https://ucontent.unipus.cn/pc.html?courseResourceId=555#/course-v2:abc',
+    );
+    let polls = 0;
+    const sleepFn = async (): Promise<void> => {
+      polls += 1;
+    };
+    const orchestrator = new FakeOrchestrator({
+      v2: [
+        {
+          outcome: 'done',
+          score: null,
+          question_types: ['RECORD'],
+          self_submitted: true,
+        },
+      ],
+    });
+    const runner = new AppRunner({
+      win,
+      doc,
+      config: makeConfig(),
+      session,
+      tabId: 'tab-a',
+      sleepFn,
+      scorePollAttempts: 5,
+      scorePollIntervalMs: 10,
+      orchestratorFactory: () => orchestrator,
+      heartbeatMs: 0,
+      relayPollMs: 0,
+      playerReadyDelayMs: 0,
+    });
+    await runner.onPageReady();
+
+    // 自提交页没有总成绩：一次都不该轮询，否则白等 30 秒。
+    expect(polls).toBe(0);
+    const snapshot = runner.snapshot();
+    expect(snapshot.tasks[0].status).toBe('done');
+    expect(
+      snapshot.logs.some((entry) => entry.message.includes('本页无需计分')),
+    ).toBe(true);
+    expect(
+      snapshot.logs.some((entry) => entry.message.includes('本次未读到成绩')),
+    ).toBe(false);
+    runner.dispose();
+  });
+
   it('persists vocabulary across AppRunner instances', async () => {
     const gm = new FakeGmAdapter();
     setGmAdapterForTest(gm);
