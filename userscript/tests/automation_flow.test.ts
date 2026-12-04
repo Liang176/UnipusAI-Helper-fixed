@@ -82,6 +82,54 @@ describe('自动化任务流程规则', () => {
     expect(result.outcome).toBe('skipped_no_answer');
   });
 
+  it('① 纯阅读材料页不再白等 60 秒，直接跳过', async () => {
+    const win = createWindow();
+    const doc = baseDoc(win);
+    doc.body.innerHTML = '<div class="text-material-wrapper"><p>Reading passage only</p></div>';
+    const fakeParser = {
+      parseAll: () => [],
+      incomplete: false,
+      pageNeedsAnswer: () => ({ needsAnswer: false, nonAnswerContainers: 1 }),
+    } as never;
+    const logs: string[] = [];
+    const sleepFn = vi.fn(async () => undefined);
+    const orch = new TaskOrchestrator({
+      doc, win, config: DEFAULT_CONFIG,
+      v2Parser: fakeParser, aiClient: null, answerProvider: null,
+      sleepFn, log: (message: string) => logs.push(message),
+    });
+    const result = await orch.solveV2Task({
+      doc, win, readyTimeoutMs: 0, noQuestionWaitMs: 60000, autoSubmit: false,
+    });
+    expect(result.outcome).toBe('skipped_no_answer');
+    expect(logs.some((message) => message.includes('直接跳过'))).toBe(true);
+    // 一次 1s 级别的长等待都不该发生。
+    expect(sleepFn).not.toHaveBeenCalledWith(1000);
+  });
+
+  it('① 含播放器的页面仍然等待，不按纯材料页跳过', async () => {
+    const win = createWindow();
+    const doc = baseDoc(win);
+    doc.body.innerHTML = '<div class="text-material-wrapper"><video></video></div>';
+    const fakeParser = {
+      parseAll: () => [],
+      incomplete: false,
+      pageNeedsAnswer: () => ({ needsAnswer: false, nonAnswerContainers: 1 }),
+    } as never;
+    const logs: string[] = [];
+    const orch = new TaskOrchestrator({
+      doc, win, config: DEFAULT_CONFIG,
+      v2Parser: fakeParser, aiClient: null, answerProvider: null,
+      sleepFn: async () => undefined, log: (message: string) => logs.push(message),
+    });
+    const result = await orch.solveV2Task({
+      doc, win, readyTimeoutMs: 0, noQuestionWaitMs: 10, autoSubmit: false,
+    });
+    expect(result.outcome).toBe('skipped_no_answer');
+    expect(logs.some((message) => message.includes('保持当前界面等待'))).toBe(true);
+    expect(logs.some((message) => message.includes('直接跳过'))).toBe(false);
+  });
+
   it('② 开放题答案为空时随机填入可用答案池中的项', async () => {
     const win = createWindow();
     const doc = baseDoc(win);

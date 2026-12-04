@@ -699,21 +699,26 @@ export type DialogKind = 'validation_error' | 'info_overlay' | 'confirm' | 'none
 const VALIDATION_RE = /还有.*没有作答|请完成后提交|请先作答|字数不足|不能少于|请先上传/;
 const INFO_OVERLAY_RE = /本单元学习时间|学习截止时间已过|是否必修/;
 
+/** 弹窗识别结果：只用于日志与诊断，不影响判定。 */
+export interface DialogDetail {
+  kind: DialogKind;
+  /** 弹窗正文（压缩空白、截断），用于回答「到底弹了什么」。 */
+  text: string;
+  /** 实际点掉的按钮文案。 */
+  buttonText: string;
+}
+
 function dialogButtons(modal: Element, win: Window | null): Element[] {
   return [...modal.querySelectorAll('button, a.btn, .btn, a')].filter((button) =>
     isReallyVisible(button, win),
   );
 }
 
-/** `_handle_confirm_dialog`：区分校验失败 / 信息遮罩 / 普通确认。 */
-export function handleConfirmDialog(doc?: Document | null): DialogKind {
-  const target = resolveDocument(doc);
-  if (!target) return 'none';
-  const win = target.defaultView ?? null;
-  let containers: Element[] = [];
+/** 当前可见的弹窗容器（不含遮罩层本身）。 */
+function visibleDialogContainers(doc: Document, win: Window | null): Element[] {
   try {
-    containers = [
-      ...target.querySelectorAll(
+    return [
+      ...doc.querySelectorAll(
         '[role="dialog"], .ant-modal, .ant-modal-confirm, [class*="modal"], [class*="dialog"]',
       ),
     ].filter(
@@ -721,8 +726,31 @@ export function handleConfirmDialog(doc?: Document | null): DialogKind {
         isReallyVisible(element, win) && !element.classList.contains('ant-modal-mask'),
     );
   } catch {
-    return 'none';
+    return [];
   }
+}
+
+/** 是否还有可见的弹窗 / 遮罩挡在前面（Ant Design 的关闭动画约 300ms）。 */
+function hasBlockingLayer(doc: Document, win: Window | null): boolean {
+  if (visibleDialogContainers(doc, win).length > 0) return true;
+  try {
+    return [...doc.querySelectorAll('.ant-modal-mask, .ant-modal-wrap')].some((element) =>
+      isReallyVisible(element, win),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** `_handle_confirm_dialog`：区分校验失败 / 信息遮罩 / 普通确认。 */
+export function handleConfirmDialog(
+  doc?: Document | null,
+  detail?: DialogDetail,
+): DialogKind {
+  const target = resolveDocument(doc);
+  if (!target) return 'none';
+  const win = target.defaultView ?? null;
+  const containers = visibleDialogContainers(target, win);
   if (!containers.length) return 'none';
 
   for (let index = containers.length - 1; index >= 0; index -= 1) {
@@ -750,6 +778,11 @@ export function handleConfirmDialog(doc?: Document | null): DialogKind {
         } catch {
           // ignore
         }
+        if (detail) {
+          detail.kind = isValidation ? 'validation_error' : 'info_overlay';
+          detail.text = modalText.slice(0, 80);
+          detail.buttonText = elementText(targetButton).replace(/\s+/g, '');
+        }
         return isValidation ? 'validation_error' : 'info_overlay';
       }
     } else {
@@ -766,6 +799,11 @@ export function handleConfirmDialog(doc?: Document | null): DialogKind {
           (targetButton as HTMLElement).click();
         } catch {
           // ignore
+        }
+        if (detail) {
+          detail.kind = 'confirm';
+          detail.text = modalText.slice(0, 80);
+          detail.buttonText = elementText(targetButton).replace(/\s+/g, '');
         }
         return 'confirm';
       }
@@ -790,6 +828,9 @@ const SUBMIT_SUCCESS_RE =
 
 const GRADING_KEYWORDS = ['正在提交', '评测中', '评分中'];
 
+/** 补点提交上限：宁可多点两次，也不要 18 秒里一次都没点成。 */
+const MAX_RESUBMITS = 3;
+
 export interface WaitForSubmitCompleteOptions {
   doc?: Document | null;
   win?: Window | null;
@@ -810,10 +851,12 @@ export interface WaitForSubmitCompleteOptions {
 /**
  * `_wait_for_submit_complete` 的 1:1 移植。
  *
- * - 成功文案 / 提交按钮消失 → true；
+ * - 成功文案 / 提交按钮消失 / 网络层确认成功 → true；
  * - `未提交成功` / `Not submitted` 等失败文案绝不误判；
  * - `gradingPending` / inFlight / toast 关键词 → 延长到 `gradingTimeoutMs`；
- * - 网络层无请求且距上次点击 ≥4s → 最多补点 2 次提交。
+ * - 网络层无请求且距上次点击 ≥4s → 最多补点 3 次提交；
+ * - 平台弹出提示遮罩（学习时间 / 是否必修等）时：点掉 → 等遮罩淡出 → 重新提交，
+ *   并把被弹窗吃掉的等待时间补回提交预算（否则 18s 预算常被 UI 操作耗光）。
  */
 export async function waitForSubmitComplete(
   options: WaitForSubmitCompleteOptions = {},
@@ -856,36 +899,60 @@ export async function waitForSubmitComplete(
   let gradingNotified = false;
   let graceUsed = false;
   let iterations = 0;
+  let overlayHandled = 0;
+  let lastOverlayText = '';
 
-  const resubmit = async (elapsed: number): Promise<void> => {
-    if (resubmitCount >= 2) return;
+  const monitorSummary = (): string => {
+    const monitor = readMonitor(win);
+    if (!monitor) return '未安装';
+    return `请求 ${monitor.reqCount} / 进行中 ${monitor.inFlight}${
+      monitor.gradingPending ? ' / 评测中' : ''
+    }${monitor.submitSucceeded ? ' / 已确认成功' : ''}`;
+  };
+
+  const clickSubmit = async (elapsed: number): Promise<boolean> => {
     try {
       if (submitFn) {
         const ok = await submitFn();
-        if (ok) {
-          resubmitCount += 1;
-          lastClickElapsed = elapsed;
-        }
-        return;
+        if (ok) lastClickElapsed = elapsed;
+        return ok;
       }
       const button = findVisibleSubmitButton(doc);
-      if (button) {
-        button.click();
-        resubmitCount += 1;
-        lastClickElapsed = elapsed;
-      }
+      if (!button) return false;
+      button.click();
+      lastClickElapsed = elapsed;
+      return true;
     } catch {
-      // ignore
+      return false;
     }
   };
 
-  const maybeResubmitOverlay = async (elapsed: number): Promise<void> => {
-    const monitor = readMonitor(win);
-    const noRequest =
-      monitor === null || (monitor.reqCount === 0 && monitor.inFlight === 0);
-    if (noRequest && resubmitCount < 2) {
-      emitCatalogLog(logger, '已关闭提示遮罩，重新点击提交', 'info');
-      await resubmit(elapsed);
+  /** 补点提交：每次失败都留下可复盘的原因，而不是静默等待。 */
+  const resubmit = async (elapsed: number, reason: string): Promise<void> => {
+    if (resubmitCount >= MAX_RESUBMITS) return;
+    const clicked = await clickSubmit(elapsed);
+    if (!clicked) {
+      emitCatalogLog(
+        logger,
+        `重新点击提交失败（${reason}）：页面上找不到可见的提交按钮`,
+        'warning',
+      );
+      return;
+    }
+    resubmitCount += 1;
+    emitCatalogLog(
+      logger,
+      `已重新点击提交（第 ${resubmitCount}/${MAX_RESUBMITS} 次，原因：${reason}，网络监控：${monitorSummary()}）`,
+      'warning',
+    );
+  };
+
+  /** 等弹窗 / 遮罩淡出，避免这一次点击落在正在关闭的遮罩上。 */
+  const waitLayerGone = async (limitMs: number): Promise<void> => {
+    const deadline = nowFn() + limitMs;
+    while (nowFn() < deadline) {
+      if (!hasBlockingLayer(doc, win)) return;
+      if (!(await doSleep(100))) return;
     }
   };
 
@@ -897,7 +964,8 @@ export async function waitForSubmitComplete(
 
     if (elapsed >= effectiveTimeout) {
       if (!graceUsed && !signal?.aborted) {
-        const kind = handleConfirmDialog(doc);
+        const graceDetail: DialogDetail = { kind: 'none', text: '', buttonText: '' };
+        const kind = handleConfirmDialog(doc, graceDetail);
         if (kind === 'validation_error') {
           emitCatalogLog(
             logger,
@@ -909,14 +977,22 @@ export async function waitForSubmitComplete(
         if (kind !== 'none') {
           graceUsed = true;
           effectiveTimeout = elapsed + 8000;
-          if (kind === 'info_overlay') await maybeResubmitOverlay(elapsed);
+          if (kind === 'info_overlay') {
+            lastOverlayText = graceDetail.text;
+            await waitLayerGone(1200);
+            const monitor = readMonitor(win);
+            const noRequest =
+              monitor === null || (monitor.reqCount === 0 && monitor.inFlight === 0);
+            if (noRequest) await resubmit(nowFn() - start, '提示弹窗');
+          }
           continue;
         }
       }
       break;
     }
 
-    const kind = handleConfirmDialog(doc);
+    const detail: DialogDetail = { kind: 'none', text: '', buttonText: '' };
+    const kind = handleConfirmDialog(doc, detail);
     if (kind === 'validation_error') {
       emitCatalogLog(
         logger,
@@ -926,8 +1002,22 @@ export async function waitForSubmitComplete(
       return false;
     }
     if (kind === 'info_overlay') {
-      await maybeResubmitOverlay(elapsed);
-      if (!(await doSleep(pollMs))) return false;
+      overlayHandled += 1;
+      lastOverlayText = detail.text;
+      emitCatalogLog(
+        logger,
+        `平台提示弹窗已点掉（「${detail.text}」→ ${
+          detail.buttonText || '按钮'
+        }），等遮罩消失后重新提交`,
+        'info',
+      );
+      await waitLayerGone(1200);
+      // 处理弹窗花掉的是 UI 时间，不该从提交确认的预算里扣。
+      effectiveTimeout = Math.max(effectiveTimeout, nowFn() - start + 6000);
+      const monitor = readMonitor(win);
+      const noRequest =
+        monitor === null || (monitor.reqCount === 0 && monitor.inFlight === 0);
+      if (noRequest) await resubmit(nowFn() - start, '提示弹窗');
       continue;
     }
     if (kind === 'confirm') {
@@ -950,6 +1040,12 @@ export async function waitForSubmitComplete(
     }
 
     const monitor = readMonitor(win);
+    // 网络层已经看到提交成功响应（code=0）时不必再等 DOM 文案：
+    // 平台并不总是把「提交成功」写在页面正文里。
+    if (monitor?.submitSucceeded) {
+      emitCatalogLog(logger, '网络层已确认提交成功', 'success');
+      return true;
+    }
     const gradingActive =
       Boolean(monitor && (monitor.gradingPending || monitor.inFlight > 0)) ||
       GRADING_KEYWORDS.some((keyword) => bodyText.includes(keyword));
@@ -972,23 +1068,32 @@ export async function waitForSubmitComplete(
       monitor.reqCount === 0 &&
       monitor.inFlight === 0 &&
       !monitor.gradingPending &&
-      resubmitCount < 2 &&
+      resubmitCount < MAX_RESUBMITS &&
       elapsed - lastClickElapsed >= 4000
     ) {
       emitCatalogLog(
         logger,
-        `尚未检测到提交请求，尝试重新点击提交按钮（第 ${resubmitCount + 1}/2 次）`,
+        `尚未检测到提交请求，尝试重新点击提交按钮（第 ${resubmitCount + 1}/${MAX_RESUBMITS} 次）`,
         'warning',
       );
-      await resubmit(elapsed);
+      await resubmit(elapsed, '未检测到提交请求');
     }
 
     if (!(await doSleep(pollMs))) return false;
   }
 
+  // 超时不是一句「未提交成功」就结束：把现场信息一并留下，下次才能定位。
+  const leftButton = findVisibleSubmitButton(doc);
+  const layers = visibleDialogContainers(doc, win).length;
   emitCatalogLog(
     logger,
-    `等待提交确认超时（${Math.round(effectiveTimeout / 1000)}s），保留任务为未完成`,
+    [
+      `等待提交确认超时（${Math.round(effectiveTimeout / 1000)}s），保留任务为未完成`,
+      `诊断：提交按钮${leftButton ? `仍在（${elementText(leftButton).replace(/\s+/g, '').slice(0, 8) || '无文案'}）` : '已消失'}`,
+      `可见弹窗 ${layers} 个${lastOverlayText ? `（最后一个是「${lastOverlayText}」）` : ''}`,
+      `网络监控 ${monitorSummary()}`,
+      `补点提交 ${resubmitCount} 次${overlayHandled ? `、处理提示弹窗 ${overlayHandled} 次` : ''}`,
+    ].join('；'),
     'warning',
   );
   return false;

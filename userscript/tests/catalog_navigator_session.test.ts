@@ -855,6 +855,103 @@ describe('navigator submit safety', () => {
     expect(submitFn).toHaveBeenCalledTimes(2);
   });
 
+  it('dismisses a platform notice overlay, then resubmits and confirms via network', async () => {
+    const { win, doc } = createWindow(`
+      <button class="submit-btn">提交</button>
+      <div class="ant-modal" id="notice">
+        <div>本单元学习时间已达上限，继续学习不计入成绩</div>
+        <button class="system-info-cloud-ok-button">我知道了</button>
+      </div>
+    `);
+    const notice = doc.getElementById('notice')!;
+    notice.querySelector('button')!.addEventListener('click', () => notice.remove());
+    const monitor = {
+      reqCount: 0,
+      inFlight: 0,
+      gradingPending: false,
+      submitSucceeded: false,
+      lastError: '',
+      reset() {},
+    };
+    (win as unknown as { __unipusSubmitMonitor: typeof monitor }).__unipusSubmitMonitor =
+      monitor;
+    const messages: string[] = [];
+    let clicks = 0;
+    const submitFn = vi.fn(async () => {
+      clicks += 1;
+      // 第二次点击（弹窗关闭后）才真正发出提交请求。
+      if (clicks >= 2) monitor.submitSucceeded = true;
+      return true;
+    });
+    const clock = makeClock();
+    await expect(
+      waitForSubmitComplete({
+        doc,
+        win,
+        nowFn: clock.nowFn,
+        sleepFn: clock.sleepFn,
+        submitFn,
+        logger: (message: string) => messages.push(message),
+        timeoutMs: 20000,
+        gradingTimeoutMs: 20000,
+        pollMs: 500,
+      }),
+    ).resolves.toBe(true);
+    expect(submitFn).toHaveBeenCalledTimes(2);
+    // 日志必须写清弹的是什么，否则下次还是只能猜。
+    expect(
+      messages.some((message) => message.includes('本单元学习时间已达上限')),
+    ).toBe(true);
+    expect(messages.some((message) => message.includes('网络层已确认提交成功'))).toBe(
+      true,
+    );
+  });
+
+  it('treats a network-confirmed submit as success even without page text', async () => {
+    const { win, doc } = createWindow('<button class="submit-btn">提交</button>');
+    (win as unknown as { __unipusSubmitMonitor: object }).__unipusSubmitMonitor = {
+      reqCount: 1,
+      inFlight: 0,
+      gradingPending: false,
+      submitSucceeded: true,
+      lastError: '',
+      reset() {},
+    };
+    const clock = makeClock();
+    await expect(
+      waitForSubmitComplete({
+        doc,
+        win,
+        nowFn: clock.nowFn,
+        sleepFn: clock.sleepFn,
+        timeoutMs: 20000,
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it('logs a usable diagnosis when the submit confirmation times out', async () => {
+    const { win, doc } = createWindow('<button class="submit-btn">提交</button><div>请稍候</div>');
+    const messages: string[] = [];
+    const clock = makeClock();
+    await expect(
+      waitForSubmitComplete({
+        doc,
+        win,
+        nowFn: clock.nowFn,
+        sleepFn: clock.sleepFn,
+        logger: (message: string) => messages.push(message),
+        timeoutMs: 3000,
+        gradingTimeoutMs: 3000,
+        pollMs: 500,
+      }),
+    ).resolves.toBe(false);
+    const timeoutLine = messages.find((message) => message.includes('等待提交确认超时'));
+    expect(timeoutLine).toBeTruthy();
+    expect(timeoutLine).toContain('诊断');
+    expect(timeoutLine).toContain('提交按钮仍在');
+    expect(timeoutLine).toContain('可见弹窗 0 个');
+  });
+
   it('finds next-page buttons and builds signatures/hashes', () => {
     const { doc } = createWindow(`
       <button disabled>下一题</button>
