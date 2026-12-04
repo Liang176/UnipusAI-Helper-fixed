@@ -1511,9 +1511,17 @@ export class AppRunner {
         if (result === 'not_opened') {
           // 点击已执行但页面没动（弹窗被拦 / 节点已卸载）：记失败保留勾选并继续下一个，
           // 绝不把 activeTaskId 留在会话里，否则接力轮询会永久卡死。
+          // 但真实页面上点击后 2–4s 才提交跳转很常见，先给一段观察窗：
+          // 期间若页面卸载（dispose）就是正常跳转，静默交接，不记失败、不再点下一个任务。
+          try {
+            await sleep(1500, signal);
+          } catch {
+            // 等待被中止：按页面卸载处理
+          }
+          if (this._disposed) return;
           this._session.markTaskFailed(taskId);
           this._logger.warn(
-            `点击后页面没有打开任务，已记失败并继续下一个：${task.l1_title || task.display}`,
+            `点击后页面仍未打开任务，已记失败并继续下一个：${task.l1_title || task.display}`,
           );
           continue;
         }

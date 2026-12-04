@@ -1095,7 +1095,7 @@ describe('navigator submit safety', () => {
       }),
     ).resolves.toBe('not_opened');
     expect(clock.current()).toBeGreaterThanOrEqual(4000);
-    expect(messages.some((message) => message.includes('页面无反应'))).toBe(true);
+    expect(messages.some((message) => message.includes('暂未检测到跳转'))).toBe(true);
   });
 
   it('treats a pagehide event as a confirmed open even if the signal aborts', async () => {

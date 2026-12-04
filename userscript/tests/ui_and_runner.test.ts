@@ -2710,7 +2710,7 @@ describe('AppRunner', () => {
     expect(snapshot.operation).toBe(null);
     expect(snapshot.status).not.toBe('正在处理');
     expect(
-      snapshot.logs.some((entry) => entry.message.includes('页面没有打开任务')),
+      snapshot.logs.some((entry) => entry.message.includes('点击后页面仍未打开任务')),
     ).toBe(true);
     runner.dispose();
   });

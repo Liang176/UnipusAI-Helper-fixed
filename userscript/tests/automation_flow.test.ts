@@ -2,7 +2,7 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskOrchestrator } from '../src/solvers/orchestrator';
-import { solveVideoQuestion } from '../src/solvers/mediaSolvers';
+import { solveAudioQuestion, solveVideoQuestion } from '../src/solvers/mediaSolvers';
 import { DEFAULT_CONFIG, validateConfig } from '../src/core/config';
 
 function createWindow(): Window & typeof globalThis {
@@ -168,6 +168,59 @@ describe('自动化任务流程规则', () => {
     expect(time).toBeGreaterThan(119);
     expect(events).toContain('seeked');
     expect(events).toContain('timeupdate');
+    expect(result).toBe(false); // JSDOM 下 ended 恒 false，超时属预期
+  });
+
+  it('⑤-b 时长晚到（metadata 未就绪）时仍会补拖到末尾', async () => {
+    const win = createWindow();
+    const doc = win.document;
+    doc.body.innerHTML =
+      '<div class="layoutBody-container"><audio src="https://cdn/a.mp3"></audio></div>';
+    const audio = doc.querySelector('audio') as HTMLAudioElement & {
+      duration?: number;
+      ended?: boolean;
+    };
+    let time = 0;
+    let duration = 0; // 前 3 次轮询仍是 0，模拟 metadata 延迟
+    let polls = 0;
+    Object.defineProperty(audio, 'duration', {
+      configurable: true,
+      get: () => duration,
+    });
+    Object.defineProperty(audio, 'ended', { configurable: true, get: () => false });
+    Object.defineProperty(audio, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (value: number) => {
+        time = value;
+      },
+    });
+    audio.play = async () => undefined;
+
+    const logs: string[] = [];
+    const result = await solveAudioQuestion(
+      {
+        number: 1,
+        text: '',
+        q_type: 'AUDIO',
+        element: doc.querySelector('.layoutBody-container')!,
+      },
+      {
+        win,
+        seekToEnd: true,
+        maxWaitSeconds: 0.1,
+        audioStallSeconds: 1,
+        log: (message: string) => logs.push(message),
+        sleepFn: async () => {
+          polls += 1;
+          if (polls === 3) duration = 90;
+        },
+      },
+    );
+
+    expect(duration).toBe(90);
+    expect(time).toBeGreaterThan(89);
+    expect(logs.some((message) => message.includes('已将音频进度条拖至末尾'))).toBe(true);
     expect(result).toBe(false); // JSDOM 下 ended 恒 false，超时属预期
   });
 

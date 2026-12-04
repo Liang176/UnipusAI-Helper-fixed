@@ -610,8 +610,8 @@ export async function openCatalogTask(
       : '窗口不可用';
     emitCatalogLog(
       logger,
-      `点击任务后页面无反应（${target.element.tagName.toLowerCase()}.${classText || '-'}，${captureNote}），记失败继续下一个: ${expectedName}`,
-      'warning',
+      `点击后暂未检测到跳转（${target.element.tagName.toLowerCase()}.${classText || '-'}，${captureNote}），稍后复核: ${expectedName}`,
+      'info',
     );
     return 'not_opened';
   }
