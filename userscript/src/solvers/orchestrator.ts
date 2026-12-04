@@ -570,20 +570,10 @@ export class TaskOrchestrator {
           }
         }
         if (!questions.length) {
-          // 纯阅读材料页（有可见材料容器、无作答控件、无播放器）等 60 秒也不会有题，
-          // 直接跳过；含播放器的页面仍走等待，避免把还没挂载的媒体题跳掉。
-          if (
-            noQuestionWaitMs > 0 &&
-            !incomplete &&
-            probe.nonAnswerContainers > 0 &&
-            !probe.needsAnswer &&
-            !this._pageHasPlayer(doc)
-          ) {
-            this._log('本页只有阅读材料、没有作答或播放控件，直接跳过（不再等待）');
-            return { outcome: 'skipped_no_answer', pages, question_types: questionTypes };
-          }
           // 自动化规则①：短等待后仍无题，保持当前界面继续等待（默认 60s），
           // 每 1s 重新解析一次；期间一旦出现题目立即进入正常作答流程。
+          // 注意：「纯材料页」也不要提前跳过——平台按停留时长记录学习时间，
+          // 这一分钟本身就是任务进度的一部分。
           if (noQuestionWaitMs > 0 && !this._stop(signal)) {
             const waitStart = this.now();
             let lastProbe = probe;
@@ -1263,28 +1253,9 @@ export class TaskOrchestrator {
     return pool[index];
   }
 
-  /** 页面是否含播放器：媒体题要等播放器挂载，不能当纯材料页跳过。 */
-  private _pageHasPlayer(doc: Document): boolean {
-    const selectors = [
-      'video',
-      'audio',
-      '[class*="player"]',
-      '[data-lexical-node-type="insert-video"]',
-      '[data-lexical-node-type="insert-audio"]',
-    ];
-    return selectors.some((selector) => {
-      try {
-        return [...doc.querySelectorAll(selector)].some((element) =>
-          isReallyVisible(element, this._win),
-        );
-      } catch {
-        return false;
-      }
-    });
-  }
-
   /** 纯自提交录音页：vocab / role_play / ORAL_ALOUD，逐条上传评分，无需点「提交」。 */
-  private _isSelfSubmittingRecordPage(    textQuestions: readonly Question[],
+  private _isSelfSubmittingRecordPage(
+    textQuestions: readonly Question[],
     recordQuestions: readonly Question[],
   ): boolean {
     if (textQuestions.length || !recordQuestions.length) return false;
