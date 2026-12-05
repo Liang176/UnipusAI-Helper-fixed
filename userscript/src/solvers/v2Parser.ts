@@ -21,9 +21,11 @@ import {
 import { looksLikeGivenPrefix } from '../core/answerParser';
 import {
   RECORD_BUTTON_SELECTOR,
+  isRecordControlText,
   readAloudScoreOf,
   recordRowOf,
   scoreLabelOfText,
+  stripRecordControlText,
   stripRecordScoreLabels,
 } from '../core/recordScores';
 
@@ -233,6 +235,32 @@ function expressionTextOf(row: Element): string {
     return stripRecordScoreLabels(candidate);
   }
   return '';
+}
+
+/**
+ * 自由口语（Open speaking）：题目本身是「要回答的问题」，不是要朗读的台词。
+ * 典型形态：`Complete the following task and record your answer.` + 一段长问题 + 录音按钮，
+ * 行内只有 `02:00 点击按钮，结束录音`。这类题必须交给 AI 写稿，绝不能 TTS 念题目或念控件文案。
+ */
+function isOpenSpeakingRow(row: Element): boolean {
+  if (
+    matchesAny(
+      row,
+      '.p-oral-personal-state, .oral-personal-state-wrapper, .oral-personal-state-sentence-container, [class*="personal-state"]',
+    )
+  ) {
+    return true;
+  }
+  const text = stripRecordControlText(elementText(row));
+  if (!text) return false;
+  if (/\?\s*$/.test(text)) return true;
+  return text.length > 240;
+}
+
+/** 行内真正可读的文本（剔除倒计时、录音按钮提示、评分标签）。 */
+function recordRowTextOf(row: Element): string {
+  const direct = stripRecordControlText(textOf(row));
+  return direct.slice(0, 300);
 }
 
 /** 字数统计（`0/1000`）绝不能进题干。 */const WORD_COUNTER_PATTERN = /\b\d{1,5}\s*\/\s*\d{1,5}\b/g;
@@ -1614,10 +1642,17 @@ export class V2QuestionParser {
   private _parseRecord(container: Element): ParseResult {
     const buttons = this._visible(container, RECORD_BUTTON_SELECTOR);
     if (!buttons.length) return null;
+    // 容器可能只命中 `.record-button-group`（自由口语：文本只有「02:00 点击按钮，结束录音」）。
+    // 这种时候必须上溯到带题目的那一层，否则题干与 prompt 都会变成一串控件文案。
+    const scope = isRecordControlText(elementText(container))
+      ? (container.closest(
+          '.p-oral-personal-state, .oral-personal-state-wrapper, .question-common-abs-reply, .layoutBody-container',
+        ) ?? container)
+      : container;
     // P1-12：只有真存在 `.vocabulary-wrapper` 时才打词汇标，不能仅凭 class 名含 vocabulary
-    const vocabWrapper = matchesAny(container, '.vocabulary-wrapper')
-      ? container
-      : container.querySelector('.vocabulary-wrapper');
+    const vocabWrapper = matchesAny(scope, '.vocabulary-wrapper')
+      ? scope
+      : scope.querySelector('.vocabulary-wrapper');
     const items: RecordItem[] = [];
     const seenRows = new Set<Element>();
     for (const [buttonIndex, button] of buttons.entries()) {
@@ -1625,13 +1660,18 @@ export class V2QuestionParser {
       if (seenRows.has(row)) continue;
       seenRows.add(row);
       const url = audioUrlOf(row);
-      const expression = expressionTextOf(row);
+      const openSpeaking = isOpenSpeakingRow(row);
+      const expression = openSpeaking ? '' : expressionTextOf(row);
+      // 自由口语的「文本」是题目，不是台词：`text` 必须留空，否则会被当成朗读稿
+      const rowText = openSpeaking ? '' : recordRowTextOf(row);
       const score = readAloudScoreOf(row);
       items.push({
-        text: expression || textOf(row.querySelector('.component-htmlview')) || textOf(row),
+        text: expression || rowText,
         url,
         lines: linesOf(row).slice(0, 4),
-        prompt: textOf(container.querySelector('.component-htmlview')) || '',
+        prompt: stripRecordControlText(
+          textOf(scope.querySelector('.component-htmlview') ?? scope),
+        ).slice(0, 900),
         group_type: vocabWrapper ? 'vocabulary_group' : undefined,
         scored: score !== null,
         score: score ?? undefined,
@@ -1642,9 +1682,9 @@ export class V2QuestionParser {
     if (!items.length) return null;
     return {
       number: 0,
-      text: textOf(container).slice(0, 900) || '跟读录音',
+      text: stripRecordControlText(textOf(scope)).slice(0, 900) || '跟读录音',
       q_type: QuestionType.RECORD,
-      element: container,
+      element: scope,
       record_items: items,
       // B-3/B-4：有台词无原声可以 TTS 直读，只有两者都空才需要 AI 写稿
       needs_speech_script: items.some(

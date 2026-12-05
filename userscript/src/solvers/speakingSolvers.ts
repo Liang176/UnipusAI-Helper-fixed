@@ -28,6 +28,7 @@ import { clamp, sleep } from '../core/py';
 import { shouldSkipRecordQuestion } from '../core/recordSkip';
 import {
   RECORD_BUTTON_SELECTOR,
+  isRecordControlText,
   readAloudScoreOf,
   readRecordScore,
   recordRowOf,
@@ -1224,8 +1225,10 @@ export async function solveRecordItems(
   const buttons = queryAll(root, RECORD_BUTTON_SELECTOR, win);
   if (!buttons.length) return 'failed';
   const items = recordItems(question);
-  const hasOwnText = (item: RecordItem): boolean =>
-    Boolean(cleanText(String(item.text ?? item.prompt ?? '')));
+  const hasOwnText = (item: RecordItem): boolean => {
+    const text = cleanText(String(item.text ?? item.prompt ?? ''));
+    return Boolean(text) && !isRecordControlText(text);
+  };
   // B-3/B-4：只有「既无原声又无台词」才需要 AI 写稿；有台词的题直接 TTS 读原文
   const needsScript =
     question.needs_speech_script === true ||
@@ -1287,7 +1290,12 @@ export async function solveRecordItems(
       log(`   第 ${index + 1} 条仅 ${existingScore} 分（需 ≥${passScore}），重新录制`);
     }
     const mediaUrl = String(item.url ?? '') || audioSrc(row);
-    const ownText = mediaUrl ? '' : speechReadyText(String(item.text ?? item.prompt ?? ''));
+    const rawOwnText = mediaUrl ? '' : speechReadyText(String(item.text ?? item.prompt ?? ''));
+    // 「02:00 点击按钮，结束录音」是控件提示，不是台词：宁可让 AI 写稿也不能 TTS 它
+    const ownText = isRecordControlText(rawOwnText) ? '' : rawOwnText;
+    if (rawOwnText && !ownText) {
+      log(`   第 ${index + 1} 条只有录音按钮提示（「${rawOwnText.slice(0, 30)}」），改由 AI 写稿`);
+    }
     let bytes: ArrayBuffer | null = null;
 
     if (mediaUrl) {

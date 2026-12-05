@@ -201,8 +201,38 @@ export interface SpeechSynthesizeOptions {
 // --------------------------------------------------------------------------- //
 
 export const YOUDAO_TTS_URL = 'https://dict.youdao.com/dictvoice';
+/** 有道备用发音接口（`dictvoice` 返回 5xx 时改走这里）。 */
+export const YOUDAO_FANYI_URL = 'https://tts.youdao.com/fanyivoice';
 /** 有道发音单次请求的安全文本长度（超出会被截断）。 */
 export const YOUDAO_CHUNK_LIMIT = 170;
+
+/**
+ * 判断该走中文还是英文发音。
+ * `dictvoice` 用 `type=1|2` 播英文，用 `le=zh` 播中文；把中文塞给 `type=2` 会直接 500。
+ */
+export function youdaoIsChinese(text: string): boolean {
+  const value = String(text ?? '');
+  const cjk = (value.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  const latin = (value.match(/[A-Za-z]/g) ?? []).length;
+  if (!cjk) return false;
+  return cjk >= latin * 0.6;
+}
+
+/** 有道发音 URL；`endpoint=1` 为备用接口 `fanyivoice`。 */
+export function youdaoUrl(
+  text: string,
+  british: boolean,
+  chinese: boolean,
+  endpoint: 0 | 1 = 0,
+): string {
+  if (endpoint === 1) {
+    return `${YOUDAO_FANYI_URL}?word=${encodeURIComponent(text)}&le=${
+      chinese ? 'zh' : 'eng'
+    }&keyfrom=speaker-target`;
+  }
+  const tail = chinese ? '&le=zh' : `&type=${british ? 1 : 2}`;
+  return `${YOUDAO_TTS_URL}?audio=${encodeURIComponent(text)}${tail}`;
+}
 
 /**
  * 把长文本切成 ≤`limit` 的片段：优先在句末标点切，其次在逗号/空格切。
@@ -371,16 +401,33 @@ export class SpeechSynthesizer {
   }
 
   /**
-   * 有道词典发音：`GET /dictvoice?audio=<text>&type=1|2`，免密钥。
-   * `type=1` 英式、`type=2` 美式；长文本分片请求后按 MP3 帧拼接。
+   * 有道词典发音：`GET /dictvoice?audio=<text>&type=1|2|le=zh`，免密钥。
+   * `type=1` 英式、`type=2` 美式、`le=zh` 中文；主接口 5xx/网络错误时换 `fanyivoice` 重试。
    */
   private async _youdao(text: string, voice: string): Promise<ArrayBuffer | null> {
     const british = /^(uk|gb|en-gb|british)$/i.test(voice.trim());
+    const chinese = youdaoIsChinese(text);
     const chunks = youdaoChunks(text);
     if (!chunks.length) return null;
     const buffers: ArrayBuffer[] = [];
     for (const chunk of chunks) {
-      const url = `${YOUDAO_TTS_URL}?audio=${encodeURIComponent(chunk)}&type=${british ? 1 : 2}`;
+      const buffer = await this._youdaoChunk(chunk, british, chinese);
+      if (!buffer) return null;
+      buffers.push(buffer);
+    }
+    return concatBuffers(buffers);
+  }
+
+  /** 单片请求：主接口 → 备用接口 → 主接口重试一次。 */
+  private async _youdaoChunk(
+    chunk: string,
+    british: boolean,
+    chinese: boolean,
+  ): Promise<ArrayBuffer | null> {
+    const plan: Array<0 | 1> = [0, 1, 0];
+    for (const [attempt, endpoint] of plan.entries()) {
+      const url = youdaoUrl(chunk, british, chinese, endpoint);
+      const label = endpoint === 1 ? '备用接口' : '主接口';
       try {
         const response = await this._transport({
           url,
@@ -389,23 +436,22 @@ export class SpeechSynthesizer {
           responseType: 'arraybuffer',
           timeout: 30,
         });
-        if (response.status < 200 || response.status >= 300) {
-          this._log(`       有道发音失败（HTTP ${response.status}）`);
-          return null;
+        if (response.status >= 200 && response.status < 300) {
+          const buffer = toArrayBuffer(response.response);
+          if (buffer && buffer.byteLength >= 512) return buffer;
+          this._log(`       有道发音返回空音频（${label}）`);
+        } else {
+          this._log(`       有道发音失败（HTTP ${response.status}，${label}）`);
         }
-        const buffer = toArrayBuffer(response.response);
-        if (!buffer || buffer.byteLength < 512) {
-          this._log('       有道发音返回空音频');
-          return null;
-        }
-        buffers.push(buffer);
       } catch (error) {
         this._log(
-          `       有道发音失败：${error instanceof Error ? error.message : String(error)}`,
+          `       有道发音失败：${error instanceof Error ? error.message : String(error)}（${label}）`,
         );
-        return null;
+      }
+      if (attempt + 1 < plan.length) {
+        this._log(`       换${endpoint === 1 ? '主' : '备用'}接口重试`);
       }
     }
-    return concatBuffers(buffers);
+    return null;
   }
 }

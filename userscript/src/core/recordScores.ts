@@ -44,6 +44,28 @@ const SCORE_LABEL =
 const SCORE_LABEL_ALL =
   /(准确度|流利度|完整度|发音|语调|accuracy|fluency|integrity|pronunciation)\s*[：:]?\s*\d{1,3}/gi;
 
+/**
+ * 录音控件自带的提示语：倒计时、开始/结束录音按钮文案。
+ * 这些**绝不是**台词或题目 —— 历史 bug 把「02:00 点击按钮，结束录音」当成朗读稿送去 TTS。
+ */
+const RECORD_CONTROL_TEXT =
+  /\b\d{1,2}\s*[:：]\s*\d{2}\b|点击按钮|点击录音|开始录音|结束录音|停止录音|正在录音|录音中|录音完成|重新录音|重录|我的录音|录音时长|按住|松开|speak now|stop recording|start recording|click (?:the )?button/gi;
+
+/** 去掉控件提示与评分标签，只留真正的内容（题目 / 台词）。 */
+export function stripRecordControlText(text: string): string {
+  return cleanText(
+    String(text ?? '')
+      .replace(SCORE_LABEL_ALL, ' ')
+      .replace(RECORD_CONTROL_TEXT, ' '),
+  );
+}
+
+/** 一段文字里除了控件提示什么都没有（`02:00 点击按钮，结束录音` → true）。 */
+export function isRecordControlText(text: string): boolean {
+  const rest = stripRecordControlText(text).replace(/[\s\d.,:;!?()[\]{}'"·—\-–/\\|]+/g, '');
+  return rest.length < 2;
+}
+
 /** 从纯文本里读「准确度：93」这类评分；无评分返回 null。 */
 export function scoreLabelOfText(text: string): number | null {
   const match = SCORE_LABEL.exec(cleanText(text));
@@ -88,21 +110,25 @@ export function stripRecordScoreLabels(text: string): string {
 /**
  * 录音按钮所属的「一条」范围。
  * 传入该条台词时按台词对齐（解析器与作答器必须命中同一个节点，分数才读得对）。
+ *
+ * 自由口语（`Complete the following task and record your answer.`）的题目在
+ * `.oral-personal-state-sentence-container` 里，而按钮最近的行只有
+ * 「02:00 点击按钮，结束录音」。命中行若是纯控件提示，必须继续向外一层，
+ * 否则题目会被丢掉、控件文案会被当成台词。
  */
 export function recordRowOf(button: Element, expectedText = ''): Element {
   const known = button.closest(RECORD_ROW_SELECTOR);
-  if (known) return known;
+  if (known && !isRecordControlText(elementText(known))) return known;
   const needle = cleanText(expectedText).toLowerCase();
-  let node: Element | null = button.parentElement;
+  let node: Element | null = known ?? button.parentElement ?? button;
   let fallback: Element = button;
   let outside: Element | null = null;
   let depth = 0;
   while (node && depth < 8) {
     const count = node.querySelectorAll(RECORD_BUTTON_SELECTOR).length;
     if (count > 1) break;
-    const text = cleanText(elementText(node));
-    // 纯数字（序号徽标）不算「这一条」的文本
-    if (count === 1 && text.replace(/[\d\s.:：]/g, '').length >= 2) {
+    if (count === 1 && !isRecordControlText(elementText(node))) {
+      const text = cleanText(elementText(node));
       if (!needle || text.toLowerCase().includes(needle)) return node;
       outside = outside ?? node;
     }
