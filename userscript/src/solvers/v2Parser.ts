@@ -28,6 +28,7 @@ import {
   stripRecordControlText,
   stripRecordScoreLabels,
 } from '../core/recordScores';
+import { isRolePlayPage, rolePlayLinesOf, rolePlayRootOf } from '../core/rolePlayDom';
 
 export { readAloudScoreOf } from '../core/recordScores';
 
@@ -1122,8 +1123,9 @@ export class V2QuestionParser {
 
     // 1. 角色扮演
     containers.push(
-      queryAll(target, '.layoutBody-container', this.win).filter((element) =>
-        element.querySelector('.role-play-wrapper'),
+      queryAll(target, '.layoutBody-container', this.win).filter(
+        (element) =>
+          Boolean(element.querySelector('.role-play-wrapper')) || isRolePlayPage(element),
       ),
     );
     // 2. 词汇跟读
@@ -1369,29 +1371,41 @@ export class V2QuestionParser {
   // ------------------------------------------------------------------------- //
 
   private _parseRolePlay(container: Element): ParseResult {
-    const wrapper = matchesAny(container, '.role-play-wrapper')
-      ? container
-      : container.querySelector('.role-play-wrapper');
-    if (!wrapper) return null;
+    const wrapper = rolePlayRootOf(container);
+    if (!wrapper && !isRolePlayPage(container)) return null;
+    const root = wrapper ?? container;
     const items: RecordItem[] = [];
-    for (const row of queryAllRaw(
-      wrapper,
-      '.role-play-quiz .list-item-review, .role-reply .list-item-review',
-    )) {
+    // Step 2 的 Score 列表：`A 台词` / `B 台词`，按行首字母判定归属。
+    for (const line of rolePlayLinesOf(root, this.win)) {
       items.push({
-        text: textOf(row.querySelector('.component-htmlview')) || textOf(row),
-        lines: linesOf(row).slice(0, 4),
-        url: audioUrlOf(row),
+        text: line.text,
+        role: line.role,
         role_play: true,
+        lines: [line.text],
       });
+    }
+    if (!items.length) {
+      // 老结构（`.role-play-quiz` 带样音）：保留原路径，避免新版兜底吞掉 url。
+      for (const row of queryAllRaw(
+        root,
+        '.role-play-quiz .list-item-review, .role-reply .list-item-review',
+      )) {
+        items.push({
+          text: textOf(row.querySelector('.component-htmlview')) || textOf(row),
+          lines: linesOf(row).slice(0, 4),
+          url: audioUrlOf(row),
+          role_play: true,
+        });
+      }
     }
     return {
       number: 0,
       text: textOf(container).slice(0, 900) || '角色扮演',
       q_type: QuestionType.RECORD,
-      element: container,
-      group: wrapper,
+      element: root,
+      group: root,
       record_items: items,
+      // 角色扮演的台词由页面给定，绝不让 AI 另写稿（会把对方台词也念一遍）。
       needs_speech_script: false,
       blank_count: 1,
     };

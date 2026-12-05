@@ -1178,6 +1178,16 @@ export class WorkbenchUI {
     );
     this._field(
       group,
+      '角色扮演角色',
+      'role_play_prefer_role',
+      this._selectInput('role_play_prefer_role', [
+        ['A', 'A 角色'],
+        ['B', 'B 角色'],
+      ]),
+      { hint: '只念该角色的台词，不再朗读对方内容' },
+    );
+    this._field(
+      group,
       '自动重录轮数',
       'record_gate_rounds',
       this._textWithPlaceholder('record_gate_rounds', '3'),

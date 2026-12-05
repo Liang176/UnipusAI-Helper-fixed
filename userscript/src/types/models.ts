@@ -97,6 +97,8 @@ export interface RecordItem {
   lines?: string[];
   vocab?: boolean;
   role_play?: boolean;
+  /** 角色扮演里这条台词属于哪个角色（A / B）；只有本人角色的行才念。 */
+  role?: string;
   /** 该条已批改（页面上已有准确度/流利度/完整度分数），求解器应跳过不重复录制。 */
   scored?: boolean;
   /** 该条已得分（用于跳过判断与日志）。 */
@@ -283,6 +285,8 @@ export interface UserConfig {
   record_gate_rounds: number;
   /** 自动重录仍不达标时，等待人工重录的最长毫秒数。 */
   record_gate_wait_ms: number;
+  /** 角色扮演默认扮演哪个角色（A / B）：只念该角色的台词。 */
+  role_play_prefer_role: 'A' | 'B';
 
   // 自动化任务流程规则
   /** 未检测到题目时保持当前界面等待的毫秒数（默认 60000 = 1 分钟）。 */

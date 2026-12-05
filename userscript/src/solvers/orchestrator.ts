@@ -34,6 +34,12 @@ import { sleep } from '../core/py';
 import { checkReviewItems, detectReviewStage, issueToStep } from '../core/reviewCheck';
 import { shouldSkipPublishGroupFast, shouldSkipRecordQuestion } from '../core/recordSkip';
 import {
+  chooseRole,
+  needsRoleChoice,
+  rolePlayRecordEntryOf,
+  rolePlayRootOf,
+} from '../core/rolePlayDom';
+import {
   clearRecordGateNotice,
   clearRecordMarks,
   describeFailedRows,
@@ -560,6 +566,9 @@ export class TaskOrchestrator {
 
     for (let page = 0; page < maxPages; page += 1) {
       if (this._stop(signal)) return { outcome: 'error', reason: '已停止' };
+      // 角色扮演 Step 1：先点角色再解析。这一屏没有任何录音控件，
+      // 不先点掉就会「未检测到题目 / 录音题未完成」。
+      await this._prepareRolePlayPage(doc, win, signal);
       let questions = this.v2Parser.parseAll(doc);
       if (this.v2Parser.incomplete) {
         this._log('页面存在未解析的交互容器，安全中止且不提交', 'error');
@@ -1090,6 +1099,41 @@ export class TaskOrchestrator {
       // 规则⑤：播放任务直接拖进度条至末尾。
       seekToEnd: this.config.seek_media_to_end,
     } as SpeakingDeps & Record<string, unknown>;
+  }
+
+  /**
+   * 角色扮演 Step 1（Choose a role）：解析前先把角色点掉。
+   *
+   * 这一屏只有两个圆钮 A/B，既没有录音控件也没有可提交内容：
+   * 不点 → 解析不到题（等 60s 后放弃），或把 A/B 当成单选题 → 永远做不完。
+   * 点完等 Step 2 的录音入口出现（最多 12s）；失败也不阻塞后续解析。
+   */
+  private async _prepareRolePlayPage(
+    doc: Document,
+    win: Window | null,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const body = doc.body;
+    if (!body) return;
+    const root = rolePlayRootOf(body);
+    if (!root) return;
+    if (rolePlayRecordEntryOf(root, win)) return;
+    if (!needsRoleChoice(root, win)) return;
+    const prefer = String(this.config.role_play_prefer_role ?? 'A');
+    const picked = chooseRole(root, prefer, win);
+    if (!picked) return;
+    this._log(`角色扮演：已选择角色 ${picked.role}，等待进入 Step 2`, 'info');
+    const started = this.now();
+    while (this.now() - started < 12000) {
+      if (this._stop(signal)) return;
+      const live = rolePlayRootOf(doc.body) ?? root;
+      if (rolePlayRecordEntryOf(live, win)) {
+        this._log('角色扮演：已进入 Step 2', 'info');
+        return;
+      }
+      await this.sleepFn(300);
+    }
+    this._log('角色扮演：选角后 12s 内未进入 Step 2', 'warning');
   }
 
   private async _solveSpeaking(

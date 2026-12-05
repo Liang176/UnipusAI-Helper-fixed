@@ -27,6 +27,16 @@ import { getPageWindow, gmRequestPromise } from '../core/gm';
 import { clamp, sleep } from '../core/py';
 import { shouldSkipRecordQuestion } from '../core/recordSkip';
 import {
+  chooseRole,
+  isRolePlayPage,
+  needsRoleChoice,
+  roleChoicesOf,
+  rolePlayRecordEntryOf,
+  rolePlayRootOf,
+  rolePlayTargetsOf,
+  selectedRoleOf,
+} from '../core/rolePlayDom';
+import {
   RECORD_BUTTON_SELECTOR,
   isRecordControlText,
   readAloudScoreOf,
@@ -365,6 +375,29 @@ function scoreOf(root: Element | null | undefined): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+/** 行分数：行本身读不到就向父级上溯（Score 常挂在兄弟/父节点上）。 */
+function rowScoreNear(row: Element | null | undefined): number | null {
+  if (!row) return null;
+  // 角色扮演每行右侧就是一个 `.score` 数字，不是逐词朗读那套 `准确度：93`。
+  const direct = row.querySelector('.score, .score_layout, [class*="score"]');
+  if (direct) {
+    const value = scoreOf(direct);
+    if (value !== null && value >= 0 && value <= 100) return value;
+  }
+  const own = readRecordScore(row);
+  if (own !== null) return own;
+  let node: Element | null = row.parentElement;
+  for (let depth = 0; node && depth < 2; depth += 1) {
+    // 上溯时只认「行自己那一段」的分数，避免把别的行的分数算进来。
+    const candidates = Array.from(node.children).filter((child) => child !== row);
+    if (candidates.length > 1) break;
+    const value = readRecordScore(node);
+    if (value !== null) return value;
+    node = node.parentElement;
+  }
+  return null;
+}
+
 function sleepDeps(deps: SpeakingDeps): (ms: number) => Promise<void> {
   return deps.sleepFn ?? ((ms: number) => (ms > 0 ? sleep(ms, deps.signal) : Promise.resolve()));
 }
@@ -415,6 +448,9 @@ function isVocabularyItem(question: Question): boolean {
 
 function isRolePlayQuestion(question: Question): boolean {
   if (question.element?.querySelector('.role-play-wrapper')) return true;
+  // Step 1（Choose a role）没有任何录音控件，只有 A/B 两个圆钮：
+  // 只认 `.role-play-wrapper` 会让这一屏落到普通录音/选择题路径上，永远做不完。
+  if (question.element && isRolePlayPage(question.element)) return true;
   return recordItems(question).some((item) => item.role_play === true);
 }
 
@@ -930,9 +966,14 @@ function rolePlayAudioUrls(root: Element, roleName: string, recordTimeMs: number
     const children = question?.children;
     if (!Array.isArray(children)) continue;
     const nodes = children as RolePlayChild[];
+    const target = roleName.trim().toLowerCase();
     const matching = nodes.filter((node) => {
-      const label = String(node.role ?? node.name ?? node.roleName ?? '').toLowerCase();
-      return roleName && label && label.includes(roleName.toLowerCase());
+      const label = String(node.role ?? node.name ?? node.roleName ?? '')
+        .trim()
+        .toLowerCase();
+      if (!target || !label) return false;
+      // 收紧匹配：`includes('a')` 会把 "female" 也算成 A 角色。
+      return label === target || label.startsWith(`${target} `) || label.includes(`role ${target}`);
     });
     const selected = matching.length ? matching : nodes;
     for (const node of selected) {
@@ -1000,20 +1041,58 @@ export async function solveRolePlay(
 ): Promise<boolean> {
   const log = loggerOf(deps.log, deps.logger);
   const win = resolveWin(deps);
-  const root =
-    question.element?.querySelector('.role-play-wrapper') ?? question.element ?? null;
+  const scope = question.element ?? null;
+  const root = rolePlayRootOf(scope) ?? scope;
   if (!root) return false;
-  const seat = first(root, ['.role-reply .record-seat'], win);
-  if (!seat) return false;
-  const roleLabel = first(root, ['.role-list label.label', '.role-list label'], win);
-  if (roleLabel) {
-    safeClick(roleLabel, win) || jsMouseClick(roleLabel, win);
+  const doc = root.ownerDocument ?? scope?.ownerDocument ?? null;
+  const liveRoot = (): Element | null => {
+    if (root.isConnected) return rolePlayRootOf(root) ?? root;
+    if (scope?.isConnected) return rolePlayRootOf(scope) ?? scope;
+    return doc ? rolePlayRootOf(doc.body) : null;
+  };
+
+  // ① 选角色。Step 1 没有任何录音控件，必须先点掉，否则后面所有等待都会超时。
+  const prefer = String(
+    (deps.config as { role_play_prefer_role?: unknown } | undefined)?.role_play_prefer_role ?? 'A',
+  );
+  let roleName = '';
+  if (!rolePlayRecordEntryOf(root, win) && needsRoleChoice(root, win)) {
+    const picked = chooseRole(root, prefer, win);
+    if (picked) {
+      roleName = picked.role;
+      log(`   角色扮演：选择角色 ${roleName}`);
+    }
   }
-  const roleName = roleLabel
-    ? textOf(roleLabel).replace(/^[A-Za-z][.、:：]\s*/, '')
-    : '';
-  if (!(await waitFor(deps, () => isReallyVisible(seat, win), deps.cardTimeoutMs ?? 6000, 100))) {
+  if (!roleName) roleName = selectedRoleOf(liveRoot() ?? root) ?? '';
+  // 刚点完角色时页面可能还没把选中态渲染出来：按配置兜底，
+  // 否则 roleName 为空会退化成「A/B 全部台词都念」。
+  if (!roleName) roleName = prefer.trim().toUpperCase();
+
+  // ② 等 Step 2 的录音入口（选角后 React 会整体重渲染，旧节点可能已脱离文档）。
+  const entry = await waitFor(
+    deps,
+    () => Boolean(rolePlayRecordEntryOf(liveRoot() ?? root, win)),
+    deps.cardTimeoutMs ?? 12000,
+    250,
+  )
+    ? rolePlayRecordEntryOf(liveRoot() ?? root, win)
+    : null;
+  if (!entry) {
+    log(
+      `   角色扮演：未出现录音入口（当前角色 ${roleName || '未知'}，可选 ${roleChoicesOf(
+        liveRoot() ?? root,
+        win,
+      )
+        .map((item) => item.role)
+        .join('/')}）`,
+    );
     return false;
+  }
+
+  // ③ 本人台词：只念自己这个角色，绝不把对方台词一起念。
+  const targets = rolePlayTargetsOf(liveRoot() ?? root, roleName, win);
+  if (targets.length) {
+    log(`   角色扮演：角色 ${roleName || '全部'}，本人台词 ${targets.length} 句`);
   }
 
   const recordTimeMs =
@@ -1021,19 +1100,31 @@ export async function solveRolePlay(
     Number((deps.config as { recordTime?: unknown })?.recordTime ?? 0) ||
     0;
   const urls = rolePlayAudioUrls(root, roleName, recordTimeMs);
-  if (!urls.length) {
-    log('   角色扮演未找到原声台词');
-    return false;
-  }
   const audioBuffers: ArrayBuffer[] = [];
   for (const url of urls) {
     const bytes = await (deps.fetchAudio ?? ((value) => fetchAudioBytes(value)))(url);
-    if (!bytes) {
-      log('   角色扮演原声下载失败');
-      return false;
-    }
-    audioBuffers.push(bytes);
+    if (bytes) audioBuffers.push(bytes);
   }
+  // 拿不到原声就自己念：台词已经有，TTS 比「未找到原声台词」直接失败更有用。
+  if (!audioBuffers.length && targets.length && deps.synthesizer?.synthesize) {
+    for (const target of targets) {
+      let bytes: ArrayBuffer | null = null;
+      try {
+        bytes = await deps.synthesizer.synthesize(target.text);
+      } catch {
+        bytes = null;
+      }
+      if (bytes) audioBuffers.push(bytes);
+    }
+    if (audioBuffers.length) {
+      log(`   角色扮演：原声缺失，改用 TTS 朗读 ${audioBuffers.length} 句`);
+    }
+  }
+  if (!audioBuffers.length) {
+    log('   角色扮演未找到原声台词，TTS 也不可用');
+    return false;
+  }
+
   const mic = virtualMicOf(win);
   if (!mic) return false;
   const decoded = await decodeBuffers(win, audioBuffers);
@@ -1043,34 +1134,38 @@ export async function solveRolePlay(
   }
   const now = nowDeps(deps);
   const start = now();
+  const timeout = deps.rolePlayTimeoutMs ?? clamp(recordTimeMs * 2 + 120000, 120000, 600000);
+  let clicked = false;
   try {
     if (mic.pushRolePlayBuffers) mic.pushRolePlayBuffers(decoded);
     mic.arm(true);
-    safeClick(seat, win);
-    const timeout = deps.rolePlayTimeoutMs ?? clamp(recordTimeMs * 2 + 60000, 90000, 600000);
+    safeClick(entry, win) || jsMouseClick(entry, win);
+    clicked = true;
     for (;;) {
       if (deps.signal?.aborted) return false;
-      const scores = queryAll(root, '.role-reply .score:not(.hide)', win);
-      const numeric = scores
-        .map((score) => scoreOf(score))
+      const live = liveRoot() ?? root;
+      const rows = rolePlayTargetsOf(live, roleName, win);
+      const numeric = rows
+        .map((row) => rowScoreNear(row.element))
         .filter((value): value is number => value !== null);
-      const rows = queryAll(root, '.role-reply .list-item-review', win);
-      const last = rows[rows.length - 1];
-      const lastAudio = last?.querySelector('audio');
-      const finished =
-        !last ||
-        (lastAudio ? (lastAudio as HTMLAudioElement).paused || (lastAudio as HTMLAudioElement).ended : true);
-      if (
-        decoded.length > 0 &&
-        numeric.length >= decoded.length &&
-        numeric.every((value) => value >= 0) &&
-        finished
-      ) {
-        return true;
+      if (rows.length && numeric.length >= rows.length) return true;
+      if (!rows.length) {
+        // 行解析不到时退回原来的分数节点判定。
+        const scores = queryAll(live, '.role-reply .score:not(.hide)', win)
+          .map((score) => scoreOf(score))
+          .filter((value): value is number => value !== null);
+        if (scores.length >= decoded.length) return true;
       }
-      if (now() - start >= timeout) {
-        log('   角色扮演等待得分超时');
+      const elapsed = now() - start;
+      if (elapsed >= timeout) {
+        log(`   角色扮演等待得分超时（${Math.round(elapsed / 1000)}s）`);
         return false;
+      }
+      // 点一次没进入录音态（按钮是「开始/结束」切换）时补点一次，别死等到超时。
+      if (clicked && elapsed > 15000 && numeric.length === 0) {
+        log('   角色扮演 15s 无评分，补点一次录音入口');
+        safeClick(entry, win) || jsMouseClick(entry, win);
+        clicked = false;
       }
       try {
         await sleepDeps(deps)(500);

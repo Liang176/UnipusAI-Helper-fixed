@@ -51,6 +51,7 @@ export const DEFAULT_CONFIG: UserConfig = {
   record_pass_score: 80,
   record_gate_rounds: 3,
   record_gate_wait_ms: 90000,
+  role_play_prefer_role: 'A',
 
   no_question_wait_ms: 60000,
   random_answer_on_open: true,
@@ -177,6 +178,11 @@ export function validateConfig(raw: unknown): UserConfig {
       600000,
       Math.max(5000, Math.round(asNumber(data.record_gate_wait_ms, DEFAULT_CONFIG.record_gate_wait_ms))),
     ),
+    role_play_prefer_role: /^b$/i.test(
+      asString(data.role_play_prefer_role, DEFAULT_CONFIG.role_play_prefer_role),
+    )
+      ? 'B'
+      : 'A',
     tts_auto_youdao: truthy(
       data.tts_auto_youdao ?? DEFAULT_CONFIG.tts_auto_youdao,
       DEFAULT_CONFIG.tts_auto_youdao,
