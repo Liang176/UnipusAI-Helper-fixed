@@ -671,6 +671,8 @@ export class TaskOrchestrator {
           if (!outcome) mediaDone = false;
         }
         if (!mediaDone) return { outcome: 'error', reason: '音视频播放失败' };
+        // 播放完再按小题数停留（默认 30s/题），让平台记到真实学习时长。
+        await this._dwellMediaQuestions(questions, signal);
         if (page === maxPages - 1) break;
         const next = findNextPageButton(doc);
         if (!next) break;
@@ -716,6 +718,11 @@ export class TaskOrchestrator {
               question_types: questionTypes,
             };
           }
+          // 混合页的视频同样按一道小题停留，避免「播完即提交」零停留。
+          await this._dwellMediaQuestions(
+            [{ number: 0, text: '', q_type: 'VIDEO', element: null } as Question],
+            signal,
+          );
         }
       }
 
@@ -1096,9 +1103,56 @@ export class TaskOrchestrator {
       signal: this._signal,
       transcriber: this.transcriber as never,
       parser: this.v2Parser,
-      // 规则⑤：播放任务直接拖进度条至末尾。
-      seekToEnd: this.config.seek_media_to_end,
     } as SpeakingDeps & Record<string, unknown>;
+  }
+
+  /**
+   * 音视频页的「刷时长」停留：按小题数 × 每道秒数真实等待。
+   *
+   * 拖动进度条会让页面停留时间近乎为 0，平台的学习时长统计随之不动；
+   * 改成正常播放 + 逐题停留后，停留时长才真正记进课程总时长。
+   */
+  private _mediaDwellMs(questions: readonly Question[]): number {
+    const per = Math.max(0, Math.trunc(this.config.media_wait_per_question_seconds ?? 0));
+    if (!per) return 0;
+    let slots = 0;
+    for (const question of questions) {
+      if (questionTypeName(question) === 'AUDIO') {
+        // 一个「音频题」容器里常有多条音频，每条算一道小题。
+        const audios = question.element?.querySelectorAll?.('audio').length ?? 0;
+        slots += Math.max(1, audios);
+      } else {
+        slots += 1;
+      }
+    }
+    return slots * per * 1000;
+  }
+
+  private async _dwellMediaQuestions(
+    questions: readonly Question[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const total = this._mediaDwellMs(questions);
+    if (total <= 0) return;
+    const per = Math.max(0, Math.trunc(this.config.media_wait_per_question_seconds ?? 0));
+    const slots = Math.round(total / (per * 1000));
+    this._log(
+      `音视频页停留 ${Math.round(total / 1000)}s（${slots} 道小题 × ${per}s）以累计学习时长`,
+      'info',
+    );
+    // 按累计 sleep 结算，避免测试里 `sleepFn` 立即返回、`now()` 不推进导致空转。
+    let slept = 0;
+    while (slept < total) {
+      if (this._stop(signal)) return;
+      const slice = Math.min(1000, total - slept);
+      try {
+        await this.sleepFn(slice);
+      } catch {
+        return;
+      }
+      slept += slice;
+    }
+    this._log('音视频页停留结束，继续下一题', 'info');
   }
 
   /**

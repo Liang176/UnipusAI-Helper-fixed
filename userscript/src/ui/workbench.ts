@@ -1297,6 +1297,13 @@ export class WorkbenchUI {
       '未达标时挂机倒计时',
       '任务全部做完仍不达标时停在当前页计时，右下角可随时结束',
     );
+    this._field(
+      group,
+      '音视频每题停留（秒）',
+      'media_wait_per_question_seconds',
+      this._textWithPlaceholder('media_wait_per_question_seconds', '30'),
+      { hint: '播放正常播完后再按小题数停留（默认 30s/题），不再拖动进度条' },
+    );
     return group;
   }
 

@@ -40,8 +40,6 @@ export interface MediaSolverDeps {
   maxWaitSeconds?: number;
   stallAbortSeconds?: number;
   audioStallSeconds?: number;
-  /** 规则⑤：播放任务是否直接把进度条拖到末尾（默认 false，由编排器按配置注入）。 */
-  seekToEnd?: boolean;
 }
 
 export interface VideoTranscriptDeps {
@@ -337,61 +335,6 @@ function mediaEnded(media: HTMLMediaElement): boolean {
   return (media as unknown as { ended?: unknown }).ended === true;
 }
 
-/** 拖动前等待 metadata 的最长时间：播放器刚挂载时 `duration` 常为 NaN/0。 */
-export const MEDIA_METADATA_WAIT_MS = 8000;
-
-/**
- * 等 `duration` 变成有效值。
- *
- * 真实页面上 `<video>` / `<audio>` 刚挂载时 `duration` 是 `NaN`，此时赋 `currentTime`
- * 会被播放器忽略（或抛 InvalidStateError），旧逻辑于是整段跳过「拖到末尾」，音频卡在 0
- * 秒 30s 后被判失败、视频只能老老实实按 2x 播完。
- */
-async function waitMediaDuration(
-  media: HTMLMediaElement,
-  options: {
-    maxMs?: number;
-    now: () => number;
-    sleepFn: (ms: number) => Promise<void>;
-    signal?: AbortSignal;
-  },
-): Promise<number> {
-  let duration = mediaValue(media, 'duration');
-  if (duration > 0) return duration;
-  const maxMs = Math.max(0, options.maxMs ?? MEDIA_METADATA_WAIT_MS);
-  const start = options.now();
-  while (options.now() - start < maxMs) {
-    if (options.signal?.aborted) return mediaValue(media, 'duration');
-    try {
-      await options.sleepFn(100);
-    } catch {
-      break;
-    }
-    duration = mediaValue(media, 'duration');
-    if (duration > 0) return duration;
-  }
-  return mediaValue(media, 'duration');
-}
-
-/** 把进度条拖到末尾并派发 `seeked` / `timeupdate`；时长未知时返回 false。 */
-function seekMediaToEnd(media: HTMLMediaElement): boolean {
-  const duration = mediaValue(media, 'duration');
-  if (!(duration > 0)) return false;
-  try {
-    media.currentTime = Math.max(0, duration - 0.05);
-    const EventCtor = media.ownerDocument?.defaultView?.Event ?? Event;
-    try {
-      media.dispatchEvent(new EventCtor('seeked', { bubbles: true }));
-      media.dispatchEvent(new EventCtor('timeupdate', { bubbles: true }));
-    } catch {
-      // 事件派发失败不影响后续轮询
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** P1-3：与 Python `_check_video_completed()` 对齐的完成标记。 */
 const MEDIA_COMPLETED_SELECTOR =
   '.video-completed, .watched, .finished, [class*="completed"], [class*="finished"]';
@@ -444,31 +387,6 @@ export async function solveVideoQuestion(
   const doc = video.ownerDocument;
   const win = deps.win ?? doc.defaultView ?? null;
   const rate = 2.0;
-
-  // 自动化规则⑤：直接把进度条拖到末尾以满足完成条件。
-  // 先设置 currentTime，再派发 seeked/timeupdate 让播放器监听器同步状态；
-  // 随后的通用循环仍会处理拖动过程中弹出的题目并等待 ended。
-  // 页面上 `duration` 往往要等 metadata 加载完才有值，所以先等一小会儿再拖。
-  let snappedToEnd = false;
-  const trySnapToEnd = (): boolean => {
-    if (snappedToEnd) return false;
-    if (!seekMediaToEnd(video)) return false;
-    snappedToEnd = true;
-    log('   已将视频进度条拖至末尾');
-    return true;
-  };
-  if (deps.seekToEnd) {
-    const duration = await waitMediaDuration(video, {
-      now,
-      sleepFn,
-      signal: deps.signal,
-    });
-    if (duration <= 0) {
-      log('   视频时长暂未就绪，播放中继续尝试拖至末尾');
-    } else if (!trySnapToEnd()) {
-      log('   拖动进度条失败，改回正常播放');
-    }
-  }
 
   setMediaProps(video, { muted: true, playbackRate: rate });
   // P2-4：首次 `play()` 被拒（自动播放策略 / `AbortError`）不上抛，
@@ -559,14 +477,6 @@ export async function solveVideoQuestion(
       return false;
     }
 
-    // 首次拖动时时长还没读到：一旦 metadata 就绪就补拖一次，别让视频真按 2x 播完。
-    if (deps.seekToEnd && !snappedToEnd && trySnapToEnd()) {
-      lastChange = tick;
-      setMediaProps(video, { muted: true, playbackRate: rate });
-      await playMedia(video);
-      continue;
-    }
-
     const stalledMs = tick - lastChange;
     if (stalledMs >= 3000) {
       if (!popup) {
@@ -619,28 +529,7 @@ export async function solveAudioQuestion(
   let completed = 0;
   for (const audio of audios) {
     if (deps.signal?.aborted) return false;
-    let snapped = false;
-    const trySnapToEnd = (): boolean => {
-      if (snapped) return false;
-      if (!seekMediaToEnd(audio)) return false;
-      snapped = true;
-      log('   已将音频进度条拖至末尾');
-      return true;
-    };
-    if (deps.seekToEnd) {
-      const duration = await waitMediaDuration(audio, {
-        now,
-        sleepFn,
-        signal: deps.signal,
-      });
-      if (duration <= 0) {
-        log('   音频时长暂未就绪，播放中继续尝试拖至末尾');
-      } else if (!trySnapToEnd()) {
-        log('   拖动音频进度条失败，改回正常播放');
-      }
-    } else {
-      setMediaProps(audio, { loop: false, playbackRate: 1, currentTime: 0 });
-    }
+    setMediaProps(audio, { loop: false, playbackRate: 1, currentTime: 0 });
     if (!(await playMedia(audio))) {
       log('   音频播放失败');
       return false;
@@ -664,12 +553,6 @@ export async function solveAudioQuestion(
       if (Math.abs(current - lastTime) > 0.01) {
         lastTime = current;
         lastProgress = tick;
-      }
-      // 时长后到：补拖一次
-      if (deps.seekToEnd && !snapped && trySnapToEnd()) {
-        lastProgress = tick;
-        await playMedia(audio);
-        continue;
       }
       const stalledFor = tick - lastProgress;
       if (stalledFor >= stallSeconds * 1000) {

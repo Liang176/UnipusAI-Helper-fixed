@@ -57,7 +57,8 @@ export const DEFAULT_CONFIG: UserConfig = {
   random_answer_on_open: true,
   review_check_enabled: true,
   review_check_max_rounds: 3,
-  seek_media_to_end: true,
+  /** 音视频页每道小题的停留秒数（用真实播放/停留累计学习时长，不再拖进度条）。 */
+  media_wait_per_question_seconds: 30,
 
   study_time_enabled: true,
   study_time_minutes_listen_speak: 120,
@@ -218,9 +219,17 @@ export function validateConfig(raw: unknown): UserConfig {
       10,
       Math.max(0, Math.trunc(asNumber(data.review_check_max_rounds, DEFAULT_CONFIG.review_check_max_rounds))),
     ),
-    seek_media_to_end: truthy(
-      data.seek_media_to_end ?? DEFAULT_CONFIG.seek_media_to_end,
-      DEFAULT_CONFIG.seek_media_to_end,
+    media_wait_per_question_seconds: Math.min(
+      600,
+      Math.max(
+        0,
+        Math.trunc(
+          asNumber(
+            data.media_wait_per_question_seconds,
+            DEFAULT_CONFIG.media_wait_per_question_seconds,
+          ),
+        ),
+      ),
     ),
 
     study_time_enabled: truthy(

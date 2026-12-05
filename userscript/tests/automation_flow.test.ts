@@ -162,7 +162,7 @@ describe('自动化任务流程规则', () => {
     expect(submitted).toBe(true);
   });
 
-  it('⑤ 播放任务把进度条拖到末尾并派发 seeked/timeupdate', async () => {
+  it('⑤ 视频任务不再拖动进度条，改为正常播放到结尾', async () => {
     const win = createWindow();
     const doc = win.document;
     doc.body.innerHTML = '<div class="layoutBody-container"><video src="https://cdn/v.mp4"></video></div>';
@@ -192,19 +192,18 @@ describe('自动化任务流程规则', () => {
       },
       {
         win,
-        seekToEnd: true,
         maxWaitSeconds: 0.1,
         sleepFn: async () => undefined,
       },
     );
 
-    expect(time).toBeGreaterThan(119);
-    expect(events).toContain('seeked');
-    expect(events).toContain('timeupdate');
+    // 不再 seek：停在原处，也没有 seeked/timeupdate 事件。
+    expect(time).toBe(0);
+    expect(events).not.toContain('seeked');
     expect(result).toBe(false); // JSDOM 下 ended 恒 false，超时属预期
   });
 
-  it('⑤-b 时长晚到（metadata 未就绪）时仍会补拖到末尾', async () => {
+  it('⑤-b 音频任务不再拖动进度条，逐条从头播放', async () => {
     const win = createWindow();
     const doc = win.document;
     doc.body.innerHTML =
@@ -214,12 +213,7 @@ describe('自动化任务流程规则', () => {
       ended?: boolean;
     };
     let time = 0;
-    let duration = 0; // 前 3 次轮询仍是 0，模拟 metadata 延迟
-    let polls = 0;
-    Object.defineProperty(audio, 'duration', {
-      configurable: true,
-      get: () => duration,
-    });
+    Object.defineProperty(audio, 'duration', { configurable: true, get: () => 90 });
     Object.defineProperty(audio, 'ended', { configurable: true, get: () => false });
     Object.defineProperty(audio, 'currentTime', {
       configurable: true,
@@ -240,21 +234,71 @@ describe('自动化任务流程规则', () => {
       },
       {
         win,
-        seekToEnd: true,
         maxWaitSeconds: 0.1,
         audioStallSeconds: 1,
         log: (message: string) => logs.push(message),
-        sleepFn: async () => {
-          polls += 1;
-          if (polls === 3) duration = 90;
-        },
+        sleepFn: async () => undefined,
       },
     );
 
-    expect(duration).toBe(90);
-    expect(time).toBeGreaterThan(89);
-    expect(logs.some((message) => message.includes('已将音频进度条拖至末尾'))).toBe(true);
+    expect(time).toBe(0);
+    expect(logs.some((message) => message.includes('拖至末尾'))).toBe(false);
     expect(result).toBe(false); // JSDOM 下 ended 恒 false，超时属预期
+  });
+
+  it('⑥ 纯音频页按「小题数 × 30s」停留刷时长', async () => {
+    const win = createWindow();
+    const doc = win.document;
+    doc.body.innerHTML =
+      '<div class="layoutBody-container"><audio src="https://cdn/a1.mp3"></audio>' +
+      '<audio src="https://cdn/a2.mp3"></audio></div>';
+    const container = doc.querySelector('.layoutBody-container')!;
+    const fakeParser = {
+      parseAll: () => [{ number: 1, text: '', q_type: 'AUDIO', element: container }],
+      incomplete: false,
+      pageNeedsAnswer: () => ({ needsAnswer: true, nonAnswerContainers: 0 }),
+    } as never;
+    const sleeps: number[] = [];
+    const logs: string[] = [];
+    const orch = new TaskOrchestrator({
+      doc, win, config: DEFAULT_CONFIG,
+      v2Parser: fakeParser, aiClient: null, answerProvider: null,
+      media: { solveAudioQuestion: async () => true },
+      sleepFn: async (ms: number) => { sleeps.push(ms); },
+      log: (message: string) => logs.push(message),
+    });
+
+    const result = await orch.solveV2Task({ doc, win, readyTimeoutMs: 0, autoSubmit: false });
+
+    expect(result.outcome).not.toBe('error');
+    expect(sleeps.reduce((sum, value) => sum + value, 0)).toBe(60000);
+    expect(logs.some((message) => message.includes('2 道小题 × 30s'))).toBe(true);
+  });
+
+  it('⑦ 混合页（视频 + 题目）播完后也停留 30s 再作答', async () => {
+    const win = createWindow();
+    const doc = win.document;
+    doc.body.innerHTML =
+      '<div class="layoutBody-container"><video src="https://cdn/v.mp4"></video>' +
+      '<div class="question-common-abs-reply"><p>题干</p><textarea></textarea></div></div>';
+    const reply = doc.querySelector('.question-common-abs-reply')!;
+    const fakeParser = {
+      parseAll: () => [{ number: 1, text: '题干', q_type: 'TEXT', element: reply }],
+      incomplete: false,
+      pageNeedsAnswer: () => ({ needsAnswer: true, nonAnswerContainers: 0 }),
+    } as never;
+    const sleeps: number[] = [];
+    const orch = new TaskOrchestrator({
+      doc, win, config: DEFAULT_CONFIG,
+      v2Parser: fakeParser, aiClient: null, answerProvider: null,
+      media: { solveVideoQuestion: async () => true },
+      sleepFn: async (ms: number) => { sleeps.push(ms); },
+      log: () => undefined,
+    });
+
+    await orch.solveV2Task({ doc, win, readyTimeoutMs: 0, autoSubmit: false });
+
+    expect(sleeps.reduce((sum, value) => sum + value, 0)).toBeGreaterThanOrEqual(30000);
   });
 
   it('配置默认开启自动化规则且无题等待为 1 分钟', () => {
@@ -263,7 +307,9 @@ describe('自动化任务流程规则', () => {
     expect(config.random_answer_on_open).toBe(true);
     expect(config.review_check_enabled).toBe(true);
     expect(config.review_check_max_rounds).toBe(3);
-    expect(config.seek_media_to_end).toBe(true);
+    expect(config.media_wait_per_question_seconds).toBe(30);
+    // 拖动进度条功能已删除，配置中不再保留该字段。
+    expect('seek_media_to_end' in config).toBe(false);
     // 失败弹窗退出功能已取消，配置中不再保留该字段。
     expect('alert_on_failure' in config).toBe(false);
   });
