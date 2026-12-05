@@ -47,6 +47,12 @@ const VERSION = (() => {
   }
 })();
 
+/**
+ * 构建标识：启动日志第一行就打印它，用来判断浏览器里跑的到底是哪一版。
+ * 之前排查「改了没生效」时，日志里只有 `v0.1`，无法区分新旧脚本。
+ */
+const BUILD_TAG = '20261204-matfill';
+
 // @run-at document-start：必须在模块顶层同步执行（顶层与 iframe 都幂等）
 // P0-1：显式传页面真实窗口（`unsafeWindow`），否则钩子会装到沙箱 `window` 上，
 // 页面侧（submit 监控 / 后台守卫 / 虚拟麦克风）恒读不到。
@@ -98,7 +104,7 @@ function init(): void {
   if (!isTop) {
     const worker = attachIframeWorker(win, doc, { config });
     worker.logger.info(
-      `UnipusAI-Helper v${VERSION} 子页面执行器已就绪（${worker.pageKind}）`,
+      `UnipusAI-Helper v${VERSION} (${BUILD_TAG}) 子页面执行器已就绪（${worker.pageKind}）`,
     );
     installDebugHandle(win, {
       version: VERSION,
@@ -122,7 +128,7 @@ function init(): void {
   // SPA 路由感知：ucloud.unipus.cn 是 React 应用，跨页不整页刷新
   const routeWatcher = installRouteWatcher(win as Window & typeof globalThis, runner);
   if (!auth?.jwt) runner.setStatus('等待登录');
-  runner.logger.info(`UnipusAI-Helper v${VERSION} 工作台已就绪`);
+  runner.logger.info(`UnipusAI-Helper v${VERSION} (${BUILD_TAG}) 工作台已就绪`);
   void runner.onPageReady();
 
   installDebugHandle(win, {

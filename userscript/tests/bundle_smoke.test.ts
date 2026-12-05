@@ -257,7 +257,8 @@ describe('dist/unipus-ai-helper.user.js · UserScript Header', () => {
     expect(BUNDLE_CODE).toContain('// ==/UserScript==');
     expect(BUNDLE_CODE).toMatch(/^\/\/ @name\s+\S+/m);
     expect(BUNDLE_CODE).toMatch(/^\/\/ @version\s+\d+\.\d+(?:\.\d+)?/m);
-    expect(BUNDLE_CODE).toMatch(/^\/\/ @version\s+0\.1\s*$/m);
+    // 版本号跟随 package.json：0.1.x 都要能通过，便于用版本号区分装了哪一版。
+    expect(BUNDLE_CODE).toMatch(/^\/\/ @version\s+0\.1(?:\.\d+)?\s*$/m);
     expect(BUNDLE_CODE).toMatch(/^\/\/ @run-at\s+document-start\s*$/m);
   });
 

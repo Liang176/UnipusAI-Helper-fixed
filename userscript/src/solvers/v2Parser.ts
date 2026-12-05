@@ -2082,16 +2082,51 @@ export class V2QuestionParser {
       doc.querySelector('.layout-material-container');
     // 材料必须与作答区分离，否则「材料就是作答区」的页面会被重复解读。
     if (!material || material.contains(reply) || reply.contains(material)) return null;
-    if (container.querySelector('textarea')) return null;
-    if (
+    if (this._hasNonScoopReplyWidgets(container)) return null;
+    return this._buildScoopFillIn(container, reply, material);
+  }
+
+  /**
+   * 兜底解析：只要容器里是一批 scooper 空位（`.fe-scoop input` /
+   * `.comp-abs-input input`），且没有选项、词库、写作框，就按 FILL_IN 处理。
+   *
+   * 排在所有策略之后，真正的「写得动」页面早在前面命中了，不会走到这里；
+   * 它存在只是为了不让「材料类名变了 / reply 多包了一层」这类结构漂移，
+   * 把整页判成「未解析的可交互容器」然后白等 60 秒再跳过。
+   */
+  private _parseScoopFallback(container: Element): ParseResult | null {
+    if (this._hasNonScoopReplyWidgets(container)) return null;
+    const reply = matchesAny(container, '.question-common-abs-reply')
+      ? container
+      : container.querySelector('.question-common-abs-reply') ?? container;
+    const material = container.querySelector('.layout-material-container');
+    const result = this._buildScoopFillIn(container, reply, material);
+    if (result && !Array.isArray(result)) {
+      this.log(`  按兜底填空解析（${result.inputs?.length ?? 0} 个空位，结构未完全匹配）`);
+    }
+    return result;
+  }
+
+  /** 容器里是否还有「不是填空」的控件：写作框、选项、拖拽词库。 */
+  private _hasNonScoopReplyWidgets(container: Element): boolean {
+    if (container.querySelector('textarea')) return true;
+    return Boolean(
       container.querySelector(
         '.option-wrapper .option, .banked-options .option, [data-rbd-draggable-id]',
-      )
-    ) {
-      return null;
-    }
+      ),
+    );
+  }
+
+  /** 由「作答区里的一批空位」拼出 FILL_IN 题目；材料可为空。 */
+  private _buildScoopFillIn(
+    container: Element,
+    reply: Element,
+    material: Element | null,
+  ): ParseResult | null {
+    const doc = container.ownerDocument;
     const selector =
-      '.fe-scoop input:not([type="hidden"]), .comp-abs-input input:not([type="hidden"])';
+      '.fe-scoop input:not([type="hidden"]), .comp-abs-input input:not([type="hidden"]), ' +
+      '.scoop-input-wrapper input:not([type="hidden"])';
     let inputs = sortInputs(queryAll(reply, selector, this.win));
     if (!inputs.length) inputs = sortInputs(queryAllRaw(reply, selector));
     if (!inputs.length) return null;
@@ -2102,7 +2137,7 @@ export class V2QuestionParser {
       node.replaceWith(` 【空${index + 1}】 `);
     });
     const body = cleanText(textOf(clone)).slice(0, 4000);
-    const reference = cleanText(textOf(material)).slice(0, 2500);
+    const reference = material ? cleanText(textOf(material)).slice(0, 2500) : '';
     if (!body) return null;
     const directions = directionTextOf(doc);
     const parts = [
@@ -2248,6 +2283,8 @@ export class V2QuestionParser {
       () => this._parseMaterialFillIn(container),
       () => this._parseFillIn(container),
       () => this._parseGenericReply(container),
+      // 最后的安全网：结构漂移但确实是「一批内联空位」的页面，不要再判未解析。
+      () => this._parseScoopFallback(container),
     ];
     for (const attempt of chain) {
       if (this.signal?.aborted) return [];
@@ -2270,11 +2307,29 @@ export class V2QuestionParser {
       isReallyVisible(element, this.win),
     );
     if (interactive.length) {
+      // 带上祖先链，下次只看这一行就能定位是哪种页面的结构没覆盖。
       this._markIncomplete(
-        `未解析的可交互容器：${interactive[0].tagName.toLowerCase()} ${classOf(interactive[0]).slice(0, 80)}`,
+        `未解析的可交互容器：${this._describeNode(interactive[0])}`,
       );
     }
     return [];
+  }
+
+  /** 元素 + 最近 3 层祖先的标签与 class，用于诊断「为什么没解析出来」。 */
+  private _describeNode(element: Element): string {
+    const describe = (node: Element): string => {
+      const classes = classOf(node).trim().split(/\s+/).filter(Boolean).slice(0, 3).join('.');
+      return `${node.tagName.toLowerCase()}${classes ? `.${classes}` : ''}`;
+    };
+    const chain = [describe(element)];
+    let current: Element | null = element.parentElement;
+    let depth = 0;
+    while (current && depth < 3) {
+      chain.push(describe(current));
+      current = current.parentElement;
+      depth += 1;
+    }
+    return chain.join(' < ');
   }
 
   /** 解析整页；遇到策略未识别的交互容器时保持 `incomplete = true`。 */

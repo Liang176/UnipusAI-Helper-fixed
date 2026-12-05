@@ -132,4 +132,41 @@ describe('材料 + 内联空位的改写练习', () => {
     expect(questions).toHaveLength(1);
     expect(questions[0].q_type).toBe(QuestionType.BANKED_CLOZE);
   });
+
+  it('材料把作答区包在里面时，兜底仍按填空解析而不是判未解析', () => {
+    // 有些页面的 `.layout-material-container` 是外层容器，作答区嵌在它里面。
+    // `_parseMaterialFillIn` 要求材料与作答区分离，`_parseFillIn` 见到材料容器就放弃，
+    // 两级都落空后必须由兜底接手，否则整页报「未解析的可交互容器」白等 60 秒。
+    const { win, doc } = createWindow(`
+      <div class="layout-container"><div class="layoutBody-container">
+        <div class="layout-material-container">
+          <div class="component-htmlview"><p>Replace do / make with alternative verbs.</p></div>
+          <div class="question-common-abs-reply">
+            <p>They <span class="fe-scoop" data-scoop-index="0"><input value=""></span> the plan.</p>
+          </div>
+        </div>
+      </div></div>
+    `);
+    const parser = new V2QuestionParser({ win });
+    const questions = parser.parseAll(doc);
+    expect(parser.incomplete).toBe(false);
+    expect(questions).toHaveLength(1);
+    expect(questions[0].q_type).toBe(QuestionType.FILL_IN);
+    expect(questions[0].inputs).toHaveLength(1);
+  });
+
+  it('彻底无法识别的控件仍报未解析，且日志带祖先类名便于定位', () => {
+    const { win, doc } = createWindow(`
+      <div class="layout-container"><div class="layoutBody-container has-reply">
+        <input type="date" class="mystery-picker">
+      </div></div>
+    `);
+    const parser = new V2QuestionParser({ win });
+    const questions = parser.parseAll(doc);
+    expect(questions).toHaveLength(0);
+    expect(parser.incomplete).toBe(true);
+    // 诊断信息要能看出是哪一层结构，不能只写一个 "select"
+    expect(parser.lastError).toContain('input');
+    expect(parser.lastError).toContain('layoutBody-container');
+  });
 });
