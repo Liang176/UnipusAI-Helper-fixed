@@ -898,6 +898,10 @@ export class WorkbenchUI {
     scroll.appendChild(this._sectionCap('常用作答策略'));
     scroll.appendChild(this._buildCommonGroup());
 
+    // 学习时长（视听说 2 小时 / 读写 8 小时的时长考核）
+    scroll.appendChild(this._sectionCap('学习时长'));
+    scroll.appendChild(this._buildStudyTimeGroup());
+
     // 进阶选项：4 个披露行共用一张白卡（0.5px 内缩细线分隔）
     scroll.appendChild(this._sectionCap('进阶选项'));
     const advanced = this._el('div', 'uph-group uph-group-stack');
@@ -1226,6 +1230,64 @@ export class WorkbenchUI {
     );
     body.appendChild(actions);
     return folded.details;
+  }
+
+  /** 学习时长守护：按课程类型设每日目标，摊到任务里或任务后挂机补足。 */
+  private _buildStudyTimeGroup(): HTMLElement {
+    const group = this._group('study-time');
+    this._switchRow(
+      group,
+      '学习时长守护',
+      'study_time_enabled',
+      '按目标补足在线时长',
+      '视听说默认 2 小时、读写教程默认 8 小时；页面按真实时间累计，不伪造上报',
+    );
+    this._field(
+      group,
+      '视听说目标（分钟）',
+      'study_time_minutes_listen_speak',
+      this._textWithPlaceholder('study_time_minutes_listen_speak', '120'),
+      { hint: '标题含「视听说」的课程生效，默认 120 = 2 小时' },
+    );
+    this._field(
+      group,
+      '读写教程目标（分钟）',
+      'study_time_minutes_read_write',
+      this._textWithPlaceholder('study_time_minutes_read_write', '480'),
+      { hint: '标题含「读写」的课程生效，默认 480 = 8 小时' },
+    );
+    this._field(
+      group,
+      '其他课程目标（分钟）',
+      'study_time_minutes_default',
+      this._textWithPlaceholder('study_time_minutes_default', '0'),
+      { hint: '识别不出课程类型时使用，0 = 不设目标' },
+    );
+    this._field(
+      group,
+      '补时策略',
+      'study_time_strategy',
+      this._selectInput('study_time_strategy', [
+        ['spread', '摊到每个任务前停留'],
+        ['tail', '任务做完后挂机补时'],
+      ]),
+      { hint: '任务多建议摊时；任务少建议挂机' },
+    );
+    this._field(
+      group,
+      '单任务最多停留（分钟）',
+      'study_time_max_pad_min',
+      this._textWithPlaceholder('study_time_max_pad_min', '15'),
+      { hint: '防止任务很少时一次等几小时（0 = 不限）' },
+    );
+    this._switchRow(
+      group,
+      '任务后继续补时',
+      'study_time_keepalive',
+      '未达标时挂机倒计时',
+      '任务全部做完仍不达标时停在当前页计时，右下角可随时结束',
+    );
+    return group;
   }
 
   private _buildThresholdsVideoGroup(): HTMLElement {

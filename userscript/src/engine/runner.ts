@@ -72,11 +72,13 @@ import type {
   WorkbenchOperation,
 } from '../types/models';
 import { SessionStore, type SelectTasksMode } from './sessionStore';
+import { StudyTimeKeeper, formatDuration } from '../core/studyTime';
 
 export type RunnerStatus =
   | '就绪'
   | '正在扫描'
   | '正在处理'
+  | '补学习时长'
   | '正在停止'
   | '已停止'
   | '需要检查'
@@ -743,6 +745,8 @@ export class AppRunner {
   private _relayTimer: ReturnType<typeof setInterval> | null = null;
   private _relayBusy = false;
   private _retryNavigationPending = false;
+  /** 学习时长目标每页只播报一次（页面刷新后重新播报）。 */
+  private _studyAnnounced = false;
 
   private _aiClient: RunnerAiClient | null;
   private _answerCache: AnswerCache;
@@ -750,6 +754,7 @@ export class AppRunner {
   private _accuracy: AccuracyController;
   private readonly _vocabStore: VocabularyStore;
 
+  private readonly _study: StudyTimeKeeper;
   private _bridgeHost: FrameBridgeHost | null = null;
   private _bridgeLogOff: (() => void) | null = null;
   private _activeFrameWindow: Window | null = null;
@@ -829,6 +834,20 @@ export class AppRunner {
       });
     this._logger.setConfig(this._config);
     this._unsubscribeLogger = this._logger.subscribe(() => this.notify());
+
+    // 学习时长守护：平台按累计在线时长考核（视听说 2 小时 / 读写 8 小时），
+    // 只统计真实经过的时间，任务前摊时、任务后补时，从启动开始记账。
+    this._study = new StudyTimeKeeper({
+      config: this._config,
+      win: this._win,
+      doc: this._doc,
+      now: sessionNow,
+      sleepFn: this._sleepFn,
+      log: (message) => this._logger.log(message),
+      title: () => this._studyTitle(),
+    });
+    // 从页面加载起就按真实时间记账：课程目录停留也算在线时长。
+    if (this._study.enabled && this._study.targetMinutes > 0) this._study.startTicking();
 
     this._answerCache =
       options.answerCache ?? new AnswerCache({ enabled: this._config.answer_api_cache });
@@ -1299,6 +1318,7 @@ export class AppRunner {
     if (!this._begin('quick')) {
       return { ok: false, error: '当前操作进行中' };
     }
+    this._beginStudyTime();
     const signal = this._abort?.signal;
     this._session.startQuick();
     // P1-3：单页作答期间屏蔽后台可见性事件，结束时恢复。
@@ -1384,6 +1404,7 @@ export class AppRunner {
     this._status = '正在处理';
     this._error = '';
     this._logger.info(`开始批量处理，已选 ${this._session.selectedIds.length} 项任务`);
+    this._beginStudyTime();
     this.notify();
 
     if (this._pageKind === 'ucloud_directory') {
@@ -1424,6 +1445,103 @@ export class AppRunner {
     this._logger.warn('已请求停止当前操作');
     this.notify();
     return { ok: true };
+  }
+
+  // ----------------------------------------------------------------------- //
+  // 学习时长守护
+  // ----------------------------------------------------------------------- //
+
+  /** 课程类型判定用的标题：`document.title`（U 校园标题带「视听说教程」「读写教程」）。 */
+  private _studyTitle(): string {
+    return String(this._doc?.title ?? '');
+  }
+
+  /** 批量开始：起心跳记账、挂右下角进度卡片、把目标写进日志。 */
+  private _beginStudyTime(): void {
+    if (this._studyAnnounced) {
+      this._study.setConfig(this._config);
+      this._study.mountPanel(() => this._stopStudyPace());
+      return;
+    }
+    this._studyAnnounced = true;
+    if (!this._study.enabled) {
+      this._logger.info('学习时长守护已关闭，只按实际作答耗时记录');
+      return;
+    }
+    this._study.setConfig(this._config);
+    this._study.startTicking();
+    this._study.mountPanel(() => this._stopStudyPace());
+    this._logger.info(
+      `学习时长目标：${this._study.describe()}（策略：${
+        this._study.strategy === 'spread' ? '摊到每个任务' : '任务后挂机补时'
+      }）`,
+    );
+  }
+
+  /**
+   * 每个任务开始前按「剩余目标 ÷ 剩余任务」停留。
+   * 停留期间状态显示「补学习时长」，面板实时显示今日累计。
+   */
+  private async _studyPad(signal?: AbortSignal): Promise<void> {
+    if (!this._study.enabled || this._study.strategy !== 'spread') return;
+    const pending = this._session.selectedIds.length;
+    const padMs = this._study.planPadMs(pending);
+    if (padMs < 5_000) return;
+    const previous = this._status;
+    this._status = '补学习时长';
+    this.notify();
+    try {
+      await this._study.pad(padMs, { signal, phase: '任务前停留' });
+    } finally {
+      if (!signal?.aborted) {
+        this._status = previous;
+        this.notify();
+      }
+    }
+  }
+
+  private _studyShouldKeepAlive(): boolean {
+    if (!this._study.enabled) return false;
+    if (this._config.study_time_keepalive === false) return false;
+    return this._study.remainingMs > 0;
+  }
+
+  /** 任务全部完成后仍不达标：停在当前页挂机补时，右下角卡片可随时结束。 */
+  private async _runStudyKeepAlive(): Promise<void> {
+    if (!this._abort) this._abort = new AbortController();
+    const signal = this._abort.signal;
+    this._operation = 'run';
+    this._status = '补学习时长';
+    this.notify();
+    this._study.mountPanel(() => this._stopStudyPace());
+    const done = await this._study.keepAlive(signal);
+    if (signal.aborted || this._stopRequested) {
+      // 用户点了「结束补时」或停止：本次批次收工，课程页保持打开（时长还会自己走）
+      this._finishBatch(
+        `已结束补时，今日学习时长还差 ${formatDuration(this._study.remainingMs)}`,
+        'warning',
+      );
+      return;
+    }
+    if (done) {
+      this._finishBatch('任务已全部完成，今日学习时长已达标');
+      return;
+    }
+    this._finishBatch(
+      `任务已全部完成，学习时长还差 ${formatDuration(this._study.remainingMs)}`,
+      'warning',
+    );
+  }
+
+  /** 面板上的「结束补时」/ 用户点停止时调用。 */
+  private _stopStudyPace(): void {
+    this._stopRequested = true;
+    try {
+      this._abort?.abort();
+    } catch {
+      // ignore
+    }
+    this._study.destroyPanel();
   }
 
   private _ensureRunOperation(): void {
@@ -1690,6 +1808,7 @@ export class AppRunner {
       return;
     }
     this._ensureRunOperation();
+    this._beginStudyTime();
     this._status = '正在处理';
     this.notify();
     // P1-3：任务执行期间屏蔽后台可见性事件；stop/批次结束/dispose 时恢复。
@@ -1701,6 +1820,7 @@ export class AppRunner {
         this._logger.info(`${this._playerReadyDelayMs} ms 后开始处理播放器任务…`);
         await this._sleepFn(this._playerReadyDelayMs);
       }
+      await this._studyPad(signal);
       // P0-3：批量任务的任务范围由 `_solveV3*` 根据 `iframe.src` 的 hash 锚点确定
       // （`_session.mode === 'batch'` → `_scopePlanFor`），无锚点则 fail closed。
       await this._executeAndRecord(task, signal);
@@ -1844,6 +1964,10 @@ export class AppRunner {
     }
     const next = this._nextBatchTask();
     if (!next) {
+      if (this._studyShouldKeepAlive()) {
+        void this._runStudyKeepAlive();
+        return;
+      }
       this._finishBatch('全部已选任务处理完成');
       return;
     }
@@ -1869,6 +1993,7 @@ export class AppRunner {
     message: string,
     level: 'success' | 'warning' | 'error' = 'success',
   ): void {
+    this._study.destroyPanel();
     this._stopHeartbeat();
     this._stopRelay();
     // P1-3：批次结束恢复页面自身的 blur / visibilitychange 监听。
@@ -1952,6 +2077,7 @@ export class AppRunner {
     const cacheToggled = next.answer_api_cache !== this._config.answer_api_cache;
     this._config = next;
     this._logger.setConfig(next);
+    this._study.setConfig(next);
     this._aiClient =
       this._aiClientOverride !== undefined
         ? this._aiClientOverride
@@ -2062,6 +2188,7 @@ export class AppRunner {
     if (this._disposed) return;
     this._disposed = true;
     this._stopRequested = true;
+    this._study.dispose();
     try {
       this._abort?.abort();
     } catch {

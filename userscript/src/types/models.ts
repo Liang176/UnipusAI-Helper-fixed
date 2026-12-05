@@ -295,6 +295,22 @@ export interface UserConfig {
   review_check_max_rounds: number;
   /** 播放任务是否直接把进度条拖到末尾。 */
   seek_media_to_end: boolean;
+
+  // 学习时长守护（平台按累计在线时长考核：视听说 2 小时、读写 8 小时）
+  /** 是否统计并按目标补足学习时长。 */
+  study_time_enabled: boolean;
+  /** 《视听说》每日目标分钟数（默认 120）。 */
+  study_time_minutes_listen_speak: number;
+  /** 《读写教程》每日目标分钟数（默认 480）。 */
+  study_time_minutes_read_write: number;
+  /** 其他课程每日目标分钟数（默认 0 = 不设目标）。 */
+  study_time_minutes_default: number;
+  /** `spread`：摊到每个任务前停留；`tail`：任务做完后挂机补时。 */
+  study_time_strategy: 'spread' | 'tail';
+  /** 单个任务前最多停留的分钟数（防止任务很少时一次等几小时）。 */
+  study_time_max_pad_min: number;
+  /** 任务全部完成后仍不达标时，是否继续挂机补时。 */
+  study_time_keepalive: boolean;
 }
 
 export type LogLevel = 'debug' | 'info' | 'success' | 'warning' | 'error';

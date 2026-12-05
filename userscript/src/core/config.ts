@@ -57,7 +57,17 @@ export const DEFAULT_CONFIG: UserConfig = {
   review_check_enabled: true,
   review_check_max_rounds: 3,
   seek_media_to_end: true,
+
+  study_time_enabled: true,
+  study_time_minutes_listen_speak: 120,
+  study_time_minutes_read_write: 480,
+  study_time_minutes_default: 0,
+  study_time_strategy: 'spread',
+  study_time_max_pad_min: 15,
+  study_time_keepalive: true,
 };
+
+const STUDY_TIME_STRATEGIES = ['spread', 'tail'] as const;
 
 const TTS_ENGINES: readonly TtsEngine[] = ['baidu', 'openai', 'custom', 'youdao', 'off'];
 
@@ -205,6 +215,36 @@ export function validateConfig(raw: unknown): UserConfig {
     seek_media_to_end: truthy(
       data.seek_media_to_end ?? DEFAULT_CONFIG.seek_media_to_end,
       DEFAULT_CONFIG.seek_media_to_end,
+    ),
+
+    study_time_enabled: truthy(
+      data.study_time_enabled ?? DEFAULT_CONFIG.study_time_enabled,
+      DEFAULT_CONFIG.study_time_enabled,
+    ),
+    study_time_minutes_listen_speak: Math.min(
+      24 * 60,
+      Math.max(0, Math.trunc(asNumber(data.study_time_minutes_listen_speak, DEFAULT_CONFIG.study_time_minutes_listen_speak))),
+    ),
+    study_time_minutes_read_write: Math.min(
+      24 * 60,
+      Math.max(0, Math.trunc(asNumber(data.study_time_minutes_read_write, DEFAULT_CONFIG.study_time_minutes_read_write))),
+    ),
+    study_time_minutes_default: Math.min(
+      24 * 60,
+      Math.max(0, Math.trunc(asNumber(data.study_time_minutes_default, DEFAULT_CONFIG.study_time_minutes_default))),
+    ),
+    study_time_strategy: STUDY_TIME_STRATEGIES.includes(
+      String(data.study_time_strategy) as (typeof STUDY_TIME_STRATEGIES)[number],
+    )
+      ? (String(data.study_time_strategy) as 'spread' | 'tail')
+      : DEFAULT_CONFIG.study_time_strategy,
+    study_time_max_pad_min: Math.min(
+      240,
+      Math.max(0, Math.trunc(asNumber(data.study_time_max_pad_min, DEFAULT_CONFIG.study_time_max_pad_min))),
+    ),
+    study_time_keepalive: truthy(
+      data.study_time_keepalive ?? DEFAULT_CONFIG.study_time_keepalive,
+      DEFAULT_CONFIG.study_time_keepalive,
     ),
   };
 }

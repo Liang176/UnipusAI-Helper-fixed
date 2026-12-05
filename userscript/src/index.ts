@@ -51,7 +51,7 @@ const VERSION = (() => {
  * 构建标识：启动日志第一行就打印它，用来判断浏览器里跑的到底是哪一版。
  * 之前排查「改了没生效」时，日志里只有 `v0.1`，无法区分新旧脚本。
  */
-const BUILD_TAG = '20261205-baidutts';
+const BUILD_TAG = '20261205-studytime';
 
 // @run-at document-start：必须在模块顶层同步执行（顶层与 iframe 都幂等）
 // P0-1：显式传页面真实窗口（`unsafeWindow`），否则钩子会装到沙箱 `window` 上，
