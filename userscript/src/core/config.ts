@@ -59,7 +59,7 @@ export const DEFAULT_CONFIG: UserConfig = {
   seek_media_to_end: true,
 };
 
-const TTS_ENGINES: readonly TtsEngine[] = ['openai', 'custom', 'youdao', 'off'];
+const TTS_ENGINES: readonly TtsEngine[] = ['baidu', 'openai', 'custom', 'youdao', 'off'];
 
 function asRecord(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw)

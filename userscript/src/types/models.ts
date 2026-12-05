@@ -124,6 +124,8 @@ export interface Question {
   is_evaluation?: boolean;
   /** Python property：任一录音条目既无 url 也无 text 时需要 AI 写稿。 */
   needs_speech_script?: boolean;
+  /** 已生成的口语稿：同一题重录/补录时复用，避免重复请求 AI。 */
+  speech_script?: string;
   /** Python 侧是 property；TS 侧允许显式覆盖（不填时按 blank_count/inputs 推导）。 */
   answer_count?: number;
 }
@@ -226,7 +228,7 @@ export interface GradingRecord {
 }
 
 export type SkipRecordMode = 'off' | 'follow_aloud' | 'all';
-export type TtsEngine = 'openai' | 'custom' | 'youdao' | 'off';
+export type TtsEngine = 'openai' | 'baidu' | 'custom' | 'youdao' | 'off';
 
 export interface UserConfig {
   api_key: string;
@@ -260,7 +262,7 @@ export interface UserConfig {
   tts_voice: string;
   tts_custom_url: string;
   /**
-   * TTS 引擎为 `off` 时，朗读类题目是否自动改用「有道发音」（免密钥）。
+   * TTS 引擎为 `off` 时，朗读类题目是否自动改用「百度发音（失败退回有道）」（免密钥）。
    * 默认开启：否则逐条朗读题永远拿不到音频。
    */
   tts_auto_youdao: boolean;

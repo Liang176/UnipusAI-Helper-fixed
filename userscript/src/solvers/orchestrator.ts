@@ -2415,7 +2415,9 @@ export class TaskOrchestrator {
               this._log('口语题 AI 未返回可朗读稿件，保留未完成', 'error');
               return { outcome: 'error', reason: 'AI 未返回口语稿', rejected: sawRejected };
             }
-            answers.push(String(script).trim());
+            // 写一次就挂到题上：作答器与门禁重录都直接复用，不再重复请求 AI
+            question.speech_script = String(script).trim();
+            answers.push(question.speech_script);
           }
         } else if (!answers.length) {
           if (!this._aiEnabled()) {

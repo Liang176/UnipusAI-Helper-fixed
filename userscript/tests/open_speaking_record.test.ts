@@ -298,3 +298,139 @@ describe('有道发音', () => {
     expect(urls).toHaveLength(3);
   });
 });
+
+// --------------------------------------------------------------------------- //
+// 百度免密钥发音（整句可用；有道只能念单词）
+// --------------------------------------------------------------------------- //
+
+describe('百度发音', () => {
+  const audio = (bytes = 600): ArrayBuffer => new Uint8Array(bytes).buffer;
+
+  function transportOf(
+    handler: (url: string, index: number) => { status: number; response: ArrayBuffer | null },
+  ): { transport: SpeechTransport; urls: string[] } {
+    const urls: string[] = [];
+    return {
+      urls,
+      transport: async (request) => {
+        urls.push(request.url);
+        const result = handler(request.url, urls.length - 1);
+        return { status: result.status, text: '', response: result.response } as never;
+      },
+    };
+  }
+
+  it('整句走 gettts，URL 带 lan=en 与 spd', async () => {
+    const { transport, urls } = transportOf(() => ({ status: 200, response: audio() }));
+    const synth = new SpeechSynthesizer({ tts_engine: 'baidu' }, { transport, chunkGapMs: 0 });
+    const buffer = await synth.synthesize('Tea stands for harmony and respect.');
+    expect(buffer).not.toBeNull();
+    expect(urls[0]).toContain('fanyi.baidu.com/gettts');
+    expect(urls[0]).toContain('lan=en');
+    expect(urls[0]).toContain('spd=3');
+  });
+
+  it('中文走 lan=zh', async () => {
+    const { transport, urls } = transportOf(() => ({ status: 200, response: audio() }));
+    const synth = new SpeechSynthesizer({ tts_engine: 'baidu' }, { transport, chunkGapMs: 0 });
+    await synth.synthesize('茶在中国远不止是一种饮品。');
+    expect(urls[0]).toContain('lan=zh');
+  });
+
+  it('长稿分片请求后拼接，且不会把整段塞进一个请求', async () => {
+    const { transport, urls } = transportOf(() => ({ status: 200, response: audio() }));
+    const synth = new SpeechSynthesizer({ tts_engine: 'baidu' }, { transport, chunkGapMs: 0 });
+    const long = `${'Tea carries thousands of years of history and etiquette. '.repeat(8)}`.trim();
+    const buffer = await synth.synthesize(long);
+    expect(urls.length).toBeGreaterThan(1);
+    expect(buffer?.byteLength).toBe(600 * urls.length);
+    for (const url of urls) {
+      const text = decodeURIComponent(/text=([^&]*)/.exec(url)?.[1] ?? '');
+      expect(text.length).toBeLessThanOrEqual(300);
+    }
+  });
+
+  it('首次返回 0 字节（限速）时自动重试成功', async () => {
+    let calls = 0;
+    const { transport, urls } = transportOf(() => {
+      calls += 1;
+      return calls === 1 ? { status: 200, response: new ArrayBuffer(0) } : { status: 200, response: audio() };
+    });
+    const synth = new SpeechSynthesizer({ tts_engine: 'baidu' }, { transport, chunkGapMs: 0 });
+    const buffer = await synth.synthesize('Tea stands for harmony.');
+    expect(buffer).not.toBeNull();
+    expect(urls).toHaveLength(2);
+  });
+
+  it('百度失败且有道能念时兜底成功', async () => {
+    const { transport, urls } = transportOf((url) =>
+      url.includes('gettts')
+        ? { status: 200, response: new ArrayBuffer(0) }
+        : { status: 200, response: audio() },
+    );
+    const synth = new SpeechSynthesizer(
+      { tts_engine: 'baidu', tts_auto_youdao: true },
+      { transport, chunkGapMs: 0 },
+    );
+    const buffer = await synth.synthesize('tea ceremony');
+    expect(buffer).not.toBeNull();
+    expect(urls.some((url) => url.includes('dictvoice'))).toBe(true);
+  });
+});
+
+// --------------------------------------------------------------------------- //
+// 口语稿复用（避免同一题重复请求 AI）
+// --------------------------------------------------------------------------- //
+
+describe('口语稿复用', () => {
+  const SCRIPT = 'Tea carries centuries of stories. Let me tell you about it.';
+
+  it('题上已有 speech_script 时不再调用 AI', async () => {
+    const { win, doc } = createWindow(openSpeakingPage());
+    const question = new V2QuestionParser({ win }).parseAll(doc)[0] as Question;
+    question.speech_script = SCRIPT;
+    (win as unknown as { __ucRec: unknown }).__ucRec = fakeVirtualMic(1.2);
+    wireUploads(doc);
+
+    const ask = vi.fn(async (_prompt: string) => 'should not be used');
+    const synthesize = vi.fn(async (_text: string) => new Uint8Array(600).buffer);
+    const clock = fakeClock();
+    const outcome = await solveRecordQuestion(question, {
+      win,
+      config: { ...DEFAULT_CONFIG },
+      aiClient: { enabled: true, ask } as never,
+      synthesizer: { synthesize },
+      now: clock.now,
+      sleepFn: clock.sleepFn,
+      recordFinishTimeoutMs: 3000,
+      fetchAudio: async () => null,
+    });
+
+    expect(outcome).toBe('done');
+    expect(ask).not.toHaveBeenCalled();
+    expect(synthesize.mock.calls[0][0]).toBe(SCRIPT);
+  });
+
+  it('新生成的稿会写回题目，供门禁重录复用', async () => {
+    const { win, doc } = createWindow(openSpeakingPage());
+    const question = new V2QuestionParser({ win }).parseAll(doc)[0] as Question;
+    (win as unknown as { __ucRec: unknown }).__ucRec = fakeVirtualMic(1.2);
+    wireUploads(doc);
+
+    const ask = vi.fn(async (_prompt: string) => SCRIPT);
+    const synthesize = vi.fn(async (_text: string) => new Uint8Array(600).buffer);
+    const clock = fakeClock();
+    await solveRecordQuestion(question, {
+      win,
+      config: { ...DEFAULT_CONFIG },
+      aiClient: { enabled: true, ask } as never,
+      synthesizer: { synthesize },
+      now: clock.now,
+      sleepFn: clock.sleepFn,
+      recordFinishTimeoutMs: 3000,
+      fetchAudio: async () => null,
+    });
+
+    expect(question.speech_script).toBe(SCRIPT);
+  });
+});

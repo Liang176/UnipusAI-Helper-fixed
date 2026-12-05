@@ -1303,7 +1303,7 @@ export async function solveRecordItems(
     } else if (ownText) {
       // B-3：自带台词 → 直接 TTS 读原文，绝不调用 AI 编造 150 词独白
       if (!deps.synthesizer?.synthesize) {
-        log('   TTS 已关闭且未找到原声，跳过该题（设置 →「朗读题免密钥发音」打开即可用有道发音）');
+        log('   TTS 已关闭且未找到原声，跳过该题（设置 →「朗读题免密钥发音」打开即可用百度发音）');
         return false;
       }
       log(`   朗读「${ownText.slice(0, 60)}」`);
@@ -1317,12 +1317,17 @@ export async function solveRecordItems(
         return false;
       }
     } else {
-      const script = await speakingScript(question, item, deps);
+      // 编排器已经写过稿时直接复用，避免同一题重复请求 AI（还能省 token）；
+      // 多条目题不共用一份稿，否则两句会念同一段。
+      const cachedScript =
+        targets.length === 1 ? cleanSpeechScript(String(question.speech_script ?? '')) : '';
+      const script = cachedScript || (await speakingScript(question, item, deps));
       if (needsScript && !script) {
         log(`   第 ${index + 1} 句口语稿生成失败，跳过该句`);
         return false;
       }
       if (script) {
+        question.speech_script = script;
         if (!deps.synthesizer?.synthesize) {
           log('   TTS 已关闭，跳过该题');
           return false;

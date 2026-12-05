@@ -232,14 +232,17 @@ describe('有道发音', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('TTS 关闭但开启免密钥发音时自动回落到有道', async () => {
+  it('TTS 关闭但开启免密钥发音时自动回落到百度发音（整句可用）', async () => {
     const { transport, calls } = makeSpeech();
     const synth = new SpeechSynthesizer(
       { tts_engine: 'off', tts_auto_youdao: true },
-      { transport },
+      { transport, chunkGapMs: 0 },
     );
-    await expect(synth.synthesize('hello')).resolves.not.toBeNull();
-    expect(calls[0].url).toContain('dictvoice');
+    await expect(
+      synth.synthesize('Tea is far more than a drink in China.'),
+    ).resolves.not.toBeNull();
+    expect(calls[0].url).toContain('gettts');
+    expect(calls[0].url).toContain('lan=en');
   });
 
   it('关闭免密钥发音时仍然什么都不发', async () => {

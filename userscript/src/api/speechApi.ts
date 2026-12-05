@@ -40,6 +40,8 @@ export interface SynthDeps {
   transport?: SpeechTransport;
   log?: (message: string) => void;
   cache?: Map<string, ArrayBuffer>;
+  /** 分片请求之间的间隔（毫秒）：百度发音有速率限制，连发会被回空音频。 */
+  chunkGapMs?: number;
 }
 
 const AUDIO_REFERER = 'https://ucontent.unipus.cn/';
@@ -197,18 +199,29 @@ export interface SpeechSynthesizeOptions {
 }
 
 // --------------------------------------------------------------------------- //
-// 有道发音（免密钥）
+// 免密钥发音：百度翻译 TTS（整句/整段） + 有道词典发音（单词）
 // --------------------------------------------------------------------------- //
+
+/**
+ * 百度翻译发音：`GET /gettts?lan=en&text=<text>&spd=3&source=web`，免密钥、可念整句整段。
+ * 12-05 实测：`dict.youdao.com/dictvoice` 只认单词（整句直接 HTTP 500 / 空音频），
+ * 朗读题与自由口语必须走百度这条。
+ */
+export const BAIDU_TTS_URL = 'https://fanyi.baidu.com/gettts';
+/** 百度发音单次请求的安全文本长度（超长会被截断）。 */
+export const BAIDU_CHUNK_LIMIT = 300;
+/** 小于这个字节数视为「空音频/错误 JSON」。 */
+const MIN_AUDIO_BYTES = 512;
 
 export const YOUDAO_TTS_URL = 'https://dict.youdao.com/dictvoice';
 /** 有道备用发音接口（`dictvoice` 返回 5xx 时改走这里）。 */
 export const YOUDAO_FANYI_URL = 'https://tts.youdao.com/fanyivoice';
-/** 有道发音单次请求的安全文本长度（超出会被截断）。 */
+/** 有道词典发音单次请求的安全文本长度（超出会被截断）。 */
 export const YOUDAO_CHUNK_LIMIT = 170;
 
 /**
  * 判断该走中文还是英文发音。
- * `dictvoice` 用 `type=1|2` 播英文，用 `le=zh` 播中文；把中文塞给 `type=2` 会直接 500。
+ * 有道用 `type=1|2` 播英文、`le=zh` 播中文；百度用 `lan=en|zh`。
  */
 export function youdaoIsChinese(text: string): boolean {
   const value = String(text ?? '');
@@ -216,6 +229,13 @@ export function youdaoIsChinese(text: string): boolean {
   const latin = (value.match(/[A-Za-z]/g) ?? []).length;
   if (!cjk) return false;
   return cjk >= latin * 0.6;
+}
+
+/** 百度发音 URL。 */
+export function baiduUrl(text: string, chinese: boolean, speed = 3): string {
+  return `${BAIDU_TTS_URL}?lan=${chinese ? 'zh' : 'en'}&text=${encodeURIComponent(
+    text,
+  )}&spd=${speed}&source=web`;
 }
 
 /** 有道发音 URL；`endpoint=1` 为备用接口 `fanyivoice`。 */
@@ -293,12 +313,14 @@ export class SpeechSynthesizer {
   private readonly _config: Partial<UserConfig>;
   private readonly _transport: SpeechTransport;
   private readonly _log: (message: string) => void;
+  private readonly _chunkGapMs: number;
 
   constructor(config: Partial<UserConfig>, deps: SynthDeps = {}) {
     this._config = config;
     this._transport = deps.transport ?? defaultSpeechTransport();
     this._log = deps.log ?? (() => undefined);
     this.cache = deps.cache ?? new Map<string, ArrayBuffer>();
+    this._chunkGapMs = Math.max(0, Number(deps.chunkGapMs ?? 350));
   }
 
   get size(): number {
@@ -331,9 +353,9 @@ export class SpeechSynthesizer {
         this._log('       TTS 已关闭，跳过合成');
         return null;
       }
-      // 朗读题没有音频就必然失败：未配置引擎时自动改用免密钥的有道发音
-      engine = 'youdao';
-      this._log('       TTS 未配置，自动改用有道发音（免密钥）');
+      // 朗读题没有音频就必然失败：未配置引擎时自动改用免密钥发音（百度整句 → 有道单词）
+      engine = 'baidu';
+      this._log('       TTS 未配置，自动改用百度免密钥发音');
     }
 
     const model = String(options.model ?? this._config.tts_model ?? 'tts-1');
@@ -342,8 +364,13 @@ export class SpeechSynthesizer {
     const cached = this.cache.get(key);
     if (cached) return cached;
 
-    if (engine === 'youdao') {
-      const buffer = await this._youdao(value, voice);
+    if (engine === 'baidu' || engine === 'youdao') {
+      let buffer = engine === 'baidu' ? await this._baidu(value) : await this._youdao(value, voice);
+      // 百度念不了时退到有道（单词场景有道更稳），反之亦然
+      if (!buffer && this._config.tts_auto_youdao === true) {
+        this._log(`       ${engine === 'baidu' ? '有道' : '百度'}发音兜底重试`);
+        buffer = engine === 'baidu' ? await this._youdao(value, voice) : await this._baidu(value);
+      }
       if (buffer) this._remember(key, buffer);
       return buffer;
     }
@@ -401,8 +428,64 @@ export class SpeechSynthesizer {
   }
 
   /**
+   * 百度翻译发音：整句整段都念，免密钥。
+   * 分片请求（≤300 字）并按 MP3 帧拼接；片间留 `chunkGapMs` 间隔，避免被限速回空音频。
+   */
+  private async _baidu(text: string): Promise<ArrayBuffer | null> {
+    const chinese = youdaoIsChinese(text);
+    const chunks = youdaoChunks(text, BAIDU_CHUNK_LIMIT);
+    if (!chunks.length) return null;
+    const buffers: ArrayBuffer[] = [];
+    for (const [index, chunk] of chunks.entries()) {
+      if (index > 0) await this._sleep(this._chunkGapMs);
+      const buffer = await this._baiduChunk(chunk, chinese);
+      if (!buffer) {
+        this._log(`       百度发音失败（第 ${index + 1}/${chunks.length} 段）`);
+        return null;
+      }
+      buffers.push(buffer);
+    }
+    return concatBuffers(buffers);
+  }
+
+  /** 单片：空音频/5xx 时再试一次（百度限速时首个请求常常直接回 0 字节）。 */
+  private async _baiduChunk(chunk: string, chinese: boolean): Promise<ArrayBuffer | null> {
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      if (attempt > 1) await this._sleep(Math.max(300, this._chunkGapMs));
+      try {
+        const response = await this._transport({
+          url: baiduUrl(chunk, chinese),
+          method: 'GET',
+          headers: {},
+          responseType: 'arraybuffer',
+          timeout: 30,
+        });
+        if (response.status >= 200 && response.status < 300) {
+          const buffer = toArrayBuffer(response.response);
+          if (buffer && buffer.byteLength >= MIN_AUDIO_BYTES) return buffer;
+          this._log(`       百度发音返回空音频（第 ${attempt} 次，${chunk.length} 字）`);
+        } else {
+          this._log(`       百度发音失败（HTTP ${response.status}，第 ${attempt} 次）`);
+        }
+      } catch (error) {
+        this._log(
+          `       百度发音失败：${error instanceof Error ? error.message : String(error)}（第 ${attempt} 次）`,
+        );
+      }
+    }
+    return null;
+  }
+
+  private _sleep(ms: number): Promise<void> {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  /**
    * 有道词典发音：`GET /dictvoice?audio=<text>&type=1|2|le=zh`，免密钥。
-   * `type=1` 英式、`type=2` 美式、`le=zh` 中文；主接口 5xx/网络错误时换 `fanyivoice` 重试。
+   * 只适合单词/短语（整句会 500），整句请走百度。
    */
   private async _youdao(text: string, voice: string): Promise<ArrayBuffer | null> {
     const british = /^(uk|gb|en-gb|british)$/i.test(voice.trim());
