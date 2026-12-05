@@ -33,6 +33,7 @@ import { Logger } from '../core/logger';
 import { sleep } from '../core/py';
 import { checkReviewItems, detectReviewStage, issueToStep } from '../core/reviewCheck';
 import { shouldSkipPublishGroupFast, shouldSkipRecordQuestion } from '../core/recordSkip';
+import { acknowledgeRestReminder, detectRestReminder } from '../core/restReminder';
 import {
   chooseRole,
   needsRoleChoice,
@@ -569,6 +570,8 @@ export class TaskOrchestrator {
       // 角色扮演 Step 1：先点角色再解析。这一屏没有任何录音控件，
       // 不先点掉就会「未检测到题目 / 录音题未完成」。
       await this._prepareRolePlayPage(doc, win, signal);
+      // 休息提醒可能在任何一页弹出（会挡住提交），先确认掉并休息。
+      await this._restIfNeeded(doc, win, signal);
       let questions = this.v2Parser.parseAll(doc);
       if (this.v2Parser.incomplete) {
         this._log('页面存在未解析的交互容器，安全中止且不提交', 'error');
@@ -673,6 +676,8 @@ export class TaskOrchestrator {
         if (!mediaDone) return { outcome: 'error', reason: '音视频播放失败' };
         // 播放完再按小题数停留（默认 30s/题），让平台记到真实学习时长。
         await this._dwellMediaQuestions(questions, signal);
+        // 长时间播放最容易触发休息提醒，播放后立刻确认一次。
+        await this._restIfNeeded(doc, win, signal);
         if (page === maxPages - 1) break;
         const next = findNextPageButton(doc);
         if (!next) break;
@@ -723,6 +728,7 @@ export class TaskOrchestrator {
             [{ number: 0, text: '', q_type: 'VIDEO', element: null } as Question],
             signal,
           );
+          await this._restIfNeeded(doc, win, signal);
         }
       }
 
@@ -998,6 +1004,9 @@ export class TaskOrchestrator {
         }
       }
 
+      // 提交前再确认一次休息提醒：弹窗盖在页面上时点提交会点空。
+      await this._restIfNeeded(doc, win, signal);
+
       if (autoSubmit && needsSubmit) {
         const button = findVisibleSubmitButton(doc);
         if (button) {
@@ -1140,7 +1149,18 @@ export class TaskOrchestrator {
       `音视频页停留 ${Math.round(total / 1000)}s（${slots} 道小题 × ${per}s）以累计学习时长`,
       'info',
     );
-    // 按累计 sleep 结算，避免测试里 `sleepFn` 立即返回、`now()` 不推进导致空转。
+    await this._idleFor(total, signal);
+    this._log('音视频页停留结束，继续下一题', 'info');
+  }
+
+  /**
+   * 停手等待指定毫秒（不计拖动、不做任何点击）。
+   *
+   * 按累计 sleep 结算而不是 `now()` 差值：测试里注入立即返回的 `sleepFn` 时也不会空转。
+   */
+  private async _idleFor(totalMs: number, signal?: AbortSignal): Promise<void> {
+    const total = Math.max(0, Math.trunc(totalMs));
+    if (total <= 0) return;
     let slept = 0;
     while (slept < total) {
       if (this._stop(signal)) return;
@@ -1152,7 +1172,40 @@ export class TaskOrchestrator {
       }
       slept += slice;
     }
-    this._log('音视频页停留结束，继续下一题', 'info');
+  }
+
+  /**
+   * 平台「请休息一会儿再学习」提醒：点掉「我已知晓」后停手 5 分钟。
+   *
+   * 这个弹窗会盖住页面、挡住提交，必须先确认掉；确认完继续点学习页会被判无效，
+   * 所以按配置真实休息（默认 5 分钟），休息期间引擎什么都不做、学习时长照常累计。
+   */
+  private async _restIfNeeded(
+    doc: Document,
+    win: Window | null,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.config.rest_reminder_enabled === false) return;
+    if (this._stop(signal)) return;
+    const hit = detectRestReminder(doc, win);
+    if (!hit) return;
+    if (!acknowledgeRestReminder(hit, win)) {
+      this._log('检测到休息提醒，但「我已知晓」没能点到，稍后重试', 'warning');
+      return;
+    }
+    const minutes = Math.max(0, Math.trunc(this.config.rest_pause_minutes ?? 0));
+    this._log(
+      `检测到休息提醒（${hit.text.slice(0, 40)}），已点击「${hit.buttonText}」，休息 ${minutes} 分钟`,
+      'warning',
+    );
+    await this._idleFor(minutes * 60000, signal);
+    if (this._stop(signal)) return;
+    // 有些平台休息结束后会再弹一次，再点掉一次免得卡住。
+    const again = detectRestReminder(doc, win);
+    if (again && acknowledgeRestReminder(again, win)) {
+      this._log('休息结束后仍有提醒弹窗，已再次点击「我已知晓」', 'warning');
+    }
+    this._log('休息结束，继续任务', 'info');
   }
 
   /**

@@ -1304,6 +1304,20 @@ export class WorkbenchUI {
       this._textWithPlaceholder('media_wait_per_question_seconds', '30'),
       { hint: '播放正常播完后再按小题数停留（默认 30s/题），不再拖动进度条' },
     );
+    this._switchRow(
+      group,
+      '休息提醒',
+      'rest_reminder_enabled',
+      '点「我已知晓」后停 5 分钟',
+      '平台弹「请休息一会儿再学习」时自动确认并停手，休息期间学习时长照常累计',
+    );
+    this._field(
+      group,
+      '休息时长（分钟）',
+      'rest_pause_minutes',
+      this._textWithPlaceholder('rest_pause_minutes', '5'),
+      { hint: '点掉提醒后停手的分钟数（默认 5，0 = 不休息）' },
+    );
     return group;
   }
 

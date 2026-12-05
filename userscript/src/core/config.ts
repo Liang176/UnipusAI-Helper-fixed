@@ -59,6 +59,9 @@ export const DEFAULT_CONFIG: UserConfig = {
   review_check_max_rounds: 3,
   /** 音视频页每道小题的停留秒数（用真实播放/停留累计学习时长，不再拖进度条）。 */
   media_wait_per_question_seconds: 30,
+  /** 平台弹「请休息一会儿」提醒时，点掉「我已知晓」后停手多久。 */
+  rest_reminder_enabled: true,
+  rest_pause_minutes: 5,
 
   study_time_enabled: true,
   study_time_minutes_listen_speak: 120,
@@ -229,6 +232,17 @@ export function validateConfig(raw: unknown): UserConfig {
             DEFAULT_CONFIG.media_wait_per_question_seconds,
           ),
         ),
+      ),
+    ),
+    rest_reminder_enabled: truthy(
+      data.rest_reminder_enabled ?? DEFAULT_CONFIG.rest_reminder_enabled,
+      DEFAULT_CONFIG.rest_reminder_enabled,
+    ),
+    rest_pause_minutes: Math.min(
+      60,
+      Math.max(
+        0,
+        Math.trunc(asNumber(data.rest_pause_minutes, DEFAULT_CONFIG.rest_pause_minutes)),
       ),
     ),
 

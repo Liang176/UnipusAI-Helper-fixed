@@ -299,6 +299,10 @@ export interface UserConfig {
   review_check_max_rounds: number;
   /** 音视频页每道小题的停留秒数：靠真实停留累计学习时长，不再拖动进度条。 */
   media_wait_per_question_seconds: number;
+  /** 是否处理平台「请休息一会儿再学习」的提醒弹窗。 */
+  rest_reminder_enabled: boolean;
+  /** 点掉「我已知晓」后停手的分钟数（默认 5）。 */
+  rest_pause_minutes: number;
 
   // 学习时长守护（平台按累计在线时长考核：视听说 2 小时、读写 8 小时）
   /** 是否统计并按目标补足学习时长。 */
