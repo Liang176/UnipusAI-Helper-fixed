@@ -57,8 +57,8 @@ export const DEFAULT_CONFIG: UserConfig = {
   random_answer_on_open: true,
   review_check_enabled: true,
   review_check_max_rounds: 3,
-  /** 音视频页每道小题的停留秒数（用真实播放/停留累计学习时长，不再拖进度条）。 */
-  media_wait_per_question_seconds: 30,
+  /** 每道小题的停留秒数：所有作答页按小题数真实停留，靠停留累计学习时长。 */
+  question_dwell_seconds: 30,
   /** 平台弹「请休息一会儿」提醒时，点掉「我已知晓」后停手多久。 */
   rest_reminder_enabled: true,
   rest_pause_minutes: 5,
@@ -222,14 +222,14 @@ export function validateConfig(raw: unknown): UserConfig {
       10,
       Math.max(0, Math.trunc(asNumber(data.review_check_max_rounds, DEFAULT_CONFIG.review_check_max_rounds))),
     ),
-    media_wait_per_question_seconds: Math.min(
+    question_dwell_seconds: Math.min(
       600,
       Math.max(
         0,
         Math.trunc(
           asNumber(
-            data.media_wait_per_question_seconds,
-            DEFAULT_CONFIG.media_wait_per_question_seconds,
+            data.question_dwell_seconds ?? data.media_wait_per_question_seconds,
+            DEFAULT_CONFIG.question_dwell_seconds,
           ),
         ),
       ),

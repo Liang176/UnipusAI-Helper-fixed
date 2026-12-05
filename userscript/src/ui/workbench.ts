@@ -1299,10 +1299,10 @@ export class WorkbenchUI {
     );
     this._field(
       group,
-      '音视频每题停留（秒）',
-      'media_wait_per_question_seconds',
-      this._textWithPlaceholder('media_wait_per_question_seconds', '30'),
-      { hint: '播放正常播完后再按小题数停留（默认 30s/题），不再拖动进度条' },
+      '每题停留（秒）',
+      'question_dwell_seconds',
+      this._textWithPlaceholder('question_dwell_seconds', '30'),
+      { hint: '每道小题提交前停留这么久（默认 30s/题），用于累计平台学习时长' },
     );
     this._switchRow(
       group,

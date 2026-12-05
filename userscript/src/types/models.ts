@@ -297,8 +297,8 @@ export interface UserConfig {
   review_check_enabled: boolean;
   /** Review & check 发现异常后允许的最大修正轮数。 */
   review_check_max_rounds: number;
-  /** 音视频页每道小题的停留秒数：靠真实停留累计学习时长，不再拖动进度条。 */
-  media_wait_per_question_seconds: number;
+  /** 每道小题的停留秒数：所有作答页按小题数真实停留，用于累计学习时长。 */
+  question_dwell_seconds: number;
   /** 是否处理平台「请休息一会儿再学习」的提醒弹窗。 */
   rest_reminder_enabled: boolean;
   /** 点掉「我已知晓」后停手的分钟数（默认 5）。 */

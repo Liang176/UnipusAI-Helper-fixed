@@ -283,14 +283,15 @@ describe('自动化任务流程规则', () => {
       '<div class="question-common-abs-reply"><p>题干</p><textarea></textarea></div></div>';
     const reply = doc.querySelector('.question-common-abs-reply')!;
     const fakeParser = {
-      parseAll: () => [{ number: 1, text: '题干', q_type: 'TEXT', element: reply }],
+      parseAll: () => [{ number: 1, text: '题干', q_type: 'SELF_CHECK', element: reply }],
       incomplete: false,
       pageNeedsAnswer: () => ({ needsAnswer: true, nonAnswerContainers: 0 }),
     } as never;
     const sleeps: number[] = [];
     const orch = new TaskOrchestrator({
       doc, win, config: DEFAULT_CONFIG,
-      v2Parser: fakeParser, aiClient: null, answerProvider: null,
+      v2Parser: fakeParser, v2Executor: { execute: async () => true } as never,
+      aiClient: null, answerProvider: null,
       media: { solveVideoQuestion: async () => true },
       sleepFn: async (ms: number) => { sleeps.push(ms); },
       log: () => undefined,
@@ -298,7 +299,43 @@ describe('自动化任务流程规则', () => {
 
     await orch.solveV2Task({ doc, win, readyTimeoutMs: 0, autoSubmit: false });
 
-    expect(sleeps.reduce((sum, value) => sum + value, 0)).toBeGreaterThanOrEqual(30000);
+    // 视频 30s + 本页文字题 30s
+    expect(sleeps.reduce((sum, value) => sum + value, 0)).toBe(60000);
+  });
+
+  it('⑧ 普通题页也按小题数停留（2 道题 = 60s），不再秒提交', async () => {
+    const win = createWindow();
+    const doc = win.document;
+    doc.body.innerHTML = `
+      <div class="question-common-abs-reply"><p>第一题</p><textarea></textarea></div>
+      <div class="question-common-abs-reply"><p>第二题</p><textarea></textarea></div>`;
+    const replies = [...doc.querySelectorAll('.question-common-abs-reply')];
+    const questions = replies.map((element, index) => ({
+      number: index + 1,
+      text: `第${index + 1}题`,
+      q_type: 'SELF_CHECK',
+      element,
+    }));
+    const fakeParser = {
+      parseAll: () => questions,
+      incomplete: false,
+      pageNeedsAnswer: () => ({ needsAnswer: true, nonAnswerContainers: 0 }),
+    } as never;
+    const fakeExecutor = { execute: async () => true } as never;
+    const sleeps: number[] = [];
+    const logs: string[] = [];
+    const orch = new TaskOrchestrator({
+      doc, win, config: DEFAULT_CONFIG,
+      v2Parser: fakeParser, v2Executor: fakeExecutor,
+      aiClient: null, answerProvider: null,
+      sleepFn: async (ms: number) => { sleeps.push(ms); },
+      log: (message: string) => logs.push(message),
+    });
+
+    await orch.solveV2Task({ doc, win, readyTimeoutMs: 0, autoSubmit: false });
+
+    expect(sleeps.reduce((sum, value) => sum + value, 0)).toBe(60000);
+    expect(logs.some((message) => message.includes('2 道小题 × 30s'))).toBe(true);
   });
 
   it('配置默认开启自动化规则且无题等待为 1 分钟', () => {
@@ -307,7 +344,9 @@ describe('自动化任务流程规则', () => {
     expect(config.random_answer_on_open).toBe(true);
     expect(config.review_check_enabled).toBe(true);
     expect(config.review_check_max_rounds).toBe(3);
-    expect(config.media_wait_per_question_seconds).toBe(30);
+    expect(config.question_dwell_seconds).toBe(30);
+    // 旧键名仍可读，保证老配置升级后不停留变成 0。
+    expect(validateConfig({ media_wait_per_question_seconds: 45 }).question_dwell_seconds).toBe(45);
     // 拖动进度条功能已删除，配置中不再保留该字段。
     expect('seek_media_to_end' in config).toBe(false);
     // 失败弹窗退出功能已取消，配置中不再保留该字段。

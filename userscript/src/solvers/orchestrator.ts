@@ -675,7 +675,7 @@ export class TaskOrchestrator {
         }
         if (!mediaDone) return { outcome: 'error', reason: '音视频播放失败' };
         // 播放完再按小题数停留（默认 30s/题），让平台记到真实学习时长。
-        await this._dwellMediaQuestions(questions, signal);
+        await this._dwellQuestions(questions, signal, '音视频页');
         // 长时间播放最容易触发休息提醒，播放后立刻确认一次。
         await this._restIfNeeded(doc, win, signal);
         if (page === maxPages - 1) break;
@@ -724,9 +724,10 @@ export class TaskOrchestrator {
             };
           }
           // 混合页的视频同样按一道小题停留，避免「播完即提交」零停留。
-          await this._dwellMediaQuestions(
+          await this._dwellQuestions(
             [{ number: 0, text: '', q_type: 'VIDEO', element: null } as Question],
             signal,
+            '混合页视频',
           );
           await this._restIfNeeded(doc, win, signal);
         }
@@ -1004,6 +1005,10 @@ export class TaskOrchestrator {
         }
       }
 
+      // 刷时长：提交前按本页小题数停留（默认 30s/题）。脚本答题只要几秒，
+      // 不停留平台的学习时长几乎不涨；停留期间不做任何点击。
+      await this._dwellQuestions(textQuestionsToAnswer, signal);
+
       // 提交前再确认一次休息提醒：弹窗盖在页面上时点提交会点空。
       await this._restIfNeeded(doc, win, signal);
 
@@ -1116,41 +1121,41 @@ export class TaskOrchestrator {
   }
 
   /**
-   * 音视频页的「刷时长」停留：按小题数 × 每道秒数真实等待。
+   * 「刷时长」停留：本页每道小题各停 `question_dwell_seconds`。
    *
-   * 拖动进度条会让页面停留时间近乎为 0，平台的学习时长统计随之不动；
-   * 改成正常播放 + 逐题停留后，停留时长才真正记进课程总时长。
+   * 平台按页面真实停留时间记学习时长，脚本答一页只要几秒，时长远达不到要求；
+   * 所以每道小题先老老实实停一会儿再提交，停留期间不做任何点击。
+   * 音频题按 `<audio>` 条数算小题（一个容器里常挂好几条）。
    */
-  private _mediaDwellMs(questions: readonly Question[]): number {
-    const per = Math.max(0, Math.trunc(this.config.media_wait_per_question_seconds ?? 0));
-    if (!per) return 0;
+  private _dwellSlots(questions: readonly Question[]): number {
     let slots = 0;
     for (const question of questions) {
       if (questionTypeName(question) === 'AUDIO') {
-        // 一个「音频题」容器里常有多条音频，每条算一道小题。
         const audios = question.element?.querySelectorAll?.('audio').length ?? 0;
         slots += Math.max(1, audios);
       } else {
         slots += 1;
       }
     }
-    return slots * per * 1000;
+    return slots;
   }
 
-  private async _dwellMediaQuestions(
+  private async _dwellQuestions(
     questions: readonly Question[],
     signal?: AbortSignal,
+    label = '本页',
   ): Promise<void> {
-    const total = this._mediaDwellMs(questions);
-    if (total <= 0) return;
-    const per = Math.max(0, Math.trunc(this.config.media_wait_per_question_seconds ?? 0));
-    const slots = Math.round(total / (per * 1000));
+    const per = Math.max(0, Math.trunc(this.config.question_dwell_seconds ?? 0));
+    if (!per || !questions.length) return;
+    const slots = this._dwellSlots(questions);
+    if (slots <= 0) return;
+    const total = slots * per * 1000;
     this._log(
-      `音视频页停留 ${Math.round(total / 1000)}s（${slots} 道小题 × ${per}s）以累计学习时长`,
+      `${label}停留 ${Math.round(total / 1000)}s（${slots} 道小题 × ${per}s）以累计学习时长`,
       'info',
     );
     await this._idleFor(total, signal);
-    this._log('音视频页停留结束，继续下一题', 'info');
+    this._log(`${label}停留结束`, 'info');
   }
 
   /**
