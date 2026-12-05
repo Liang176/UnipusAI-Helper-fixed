@@ -299,6 +299,8 @@ export interface UserConfig {
   review_check_max_rounds: number;
   /** 每道小题的停留秒数：所有作答页按小题数真实停留，用于累计学习时长。 */
   question_dwell_seconds: number;
+  /** 听力题是否把本页 `<audio>` 真正播放一遍。 */
+  play_page_audio: boolean;
   /** 是否处理平台「请休息一会儿再学习」的提醒弹窗。 */
   rest_reminder_enabled: boolean;
   /** 点掉「我已知晓」后停手的分钟数（默认 5）。 */

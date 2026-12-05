@@ -733,6 +733,9 @@ export class TaskOrchestrator {
         }
       }
 
+      // 听力题：先把本页音频正常播完（平台按真实音频时长记听力学习时长）。
+      await this._playPageAudio(doc, win, questions, signal);
+
       // 讨论区/口语题需要 AI 的场景提前阻断。
       const discussion = answerable.find(
         (question) => questionTypeName(question) === 'DISCUSSION_BOARD',
@@ -1156,6 +1159,115 @@ export class TaskOrchestrator {
     );
     await this._idleFor(total, signal);
     this._log(`${label}停留结束`, 'info');
+  }
+
+  /**
+   * 听力页音频：把本页 `<audio>` 逐条正常播完。
+   *
+   * 之前只有 `q_type=AUDIO` 的题才会播放，听力选择题（`LISTENING_CHOICE`）的音频
+   * 从来没人点：脚本停在页面上答题，音频一声不响，平台不算听力时长，人也听不到。
+   * 这里按条播放，被自动播放策略拦截时退化为静音播放（仍能推进进度/触发 ended）。
+   */
+  private async _playPageAudio(
+    doc: Document,
+    win: Window | null,
+    questions: readonly Question[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.config.play_page_audio === false) return;
+    // 纯媒体题由 solveAudioQuestion 自己播；录音题的原声/跟读不能被抢。
+    const skip = questions.every((question) => {
+      const type = questionTypeName(question);
+      return type === 'AUDIO' || type === 'VIDEO' || RECORD_TYPES.has(type);
+    });
+    if (skip) return;
+    const audios = [...doc.querySelectorAll('audio')].filter((audio) => {
+      const src = String(audio.getAttribute('src') ?? '').trim();
+      const current = String((audio as unknown as { currentSrc?: string }).currentSrc ?? '').trim();
+      if (!src && !current) return false;
+      return (audio as unknown as { ended?: boolean }).ended !== true;
+    });
+    if (!audios.length) return;
+    this._log(`本页有 ${audios.length} 段音频，先按顺序播放`);
+    for (let index = 0; index < audios.length; index += 1) {
+      if (this._stop(signal)) return;
+      const audio = audios[index];
+      await this._playOneAudio(audio, win, index + 1, audios.length, signal);
+    }
+    this._log('本页音频已播放完毕');
+  }
+
+  /** 播单条音频：正常音量 → 被拦则静音兜底；轮询 `ended`，停滞 3s 重播。 */
+  private async _playOneAudio(
+    audio: HTMLAudioElement,
+    win: Window | null,
+    index: number,
+    total: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const label = `音频 ${index}/${total}`;
+    const duration = Number((audio as unknown as { duration?: number }).duration);
+    const budgetMs =
+      Number.isFinite(duration) && duration > 0 ? duration * 1000 + 60000 : 300000;
+    audio.muted = false;
+    audio.playbackRate = 1;
+    let mutedFallback = false;
+    const startPlay = async (): Promise<boolean> => {
+      try {
+        const result = audio.play();
+        if (result && typeof (result as Promise<void>).then === 'function') {
+          await result;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (!(await startPlay())) {
+      mutedFallback = true;
+      audio.muted = true;
+      if (await startPlay()) {
+        this._log(`${label}被浏览器自动播放策略拦截，已改静音播放`, 'warning');
+      } else {
+        this._log(`${label}无法播放（自动播放被拒）`, 'warning');
+        return;
+      }
+    }
+    void win;
+    const start = this.now();
+    let lastPos = Number((audio as unknown as { currentTime?: number }).currentTime ?? 0);
+    let lastChange = this.now();
+    let lastRetry = 0;
+    for (;;) {
+      if (this._stop(signal)) return;
+      if ((audio as unknown as { error?: unknown }).error) {
+        this._log(`${label}播放出错`, 'warning');
+        return;
+      }
+      if ((audio as unknown as { ended?: boolean }).ended === true) {
+        this._log(`${label}播放完成${mutedFallback ? '（静音）' : ''}`, 'info');
+        return;
+      }
+      const tick = this.now();
+      const pos = Number((audio as unknown as { currentTime?: number }).currentTime ?? 0);
+      if (Math.abs(pos - lastPos) > 0.01) {
+        lastPos = pos;
+        lastChange = tick;
+      }
+      if (tick - lastChange >= 3000 && tick - lastRetry >= 3000) {
+        lastRetry = tick;
+        await startPlay();
+      }
+      if (tick - start >= budgetMs) {
+        this._log(`${label}播放超时，跳过这一段`, 'warning');
+        return;
+      }
+      try {
+        await this.sleepFn(500);
+      } catch {
+        return;
+      }
+    }
   }
 
   /**

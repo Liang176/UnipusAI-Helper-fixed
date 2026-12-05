@@ -59,6 +59,8 @@ export const DEFAULT_CONFIG: UserConfig = {
   review_check_max_rounds: 3,
   /** 每道小题的停留秒数：所有作答页按小题数真实停留，靠停留累计学习时长。 */
   question_dwell_seconds: 30,
+  /** 听力题是否把本页 `<audio>` 真正播放一遍（平台按音频时长记听力时长）。 */
+  play_page_audio: true,
   /** 平台弹「请休息一会儿」提醒时，点掉「我已知晓」后停手多久。 */
   rest_reminder_enabled: true,
   rest_pause_minutes: 5,
@@ -233,6 +235,10 @@ export function validateConfig(raw: unknown): UserConfig {
           ),
         ),
       ),
+    ),
+    play_page_audio: truthy(
+      data.play_page_audio ?? DEFAULT_CONFIG.play_page_audio,
+      DEFAULT_CONFIG.play_page_audio,
     ),
     rest_reminder_enabled: truthy(
       data.rest_reminder_enabled ?? DEFAULT_CONFIG.rest_reminder_enabled,

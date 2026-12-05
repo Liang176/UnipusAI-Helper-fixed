@@ -338,6 +338,44 @@ describe('自动化任务流程规则', () => {
     expect(logs.some((message) => message.includes('2 道小题 × 30s'))).toBe(true);
   });
 
+  it('⑨ 听力页会真正播放本页音频（不再一声不响）', async () => {
+    const win = createWindow();
+    const doc = win.document;
+    doc.body.innerHTML =
+      '<div class="layoutBody-container"><audio src="https://cdn/listen.mp3"></audio>' +
+      '<div class="question-common-abs-reply"><p>听力题</p><input type="text"></div></div>';
+    const audio = doc.querySelector('audio') as HTMLAudioElement & { ended?: boolean };
+    let ended = false;
+    Object.defineProperty(audio, 'ended', { configurable: true, get: () => ended });
+    Object.defineProperty(audio, 'duration', { configurable: true, get: () => 8 });
+    let plays = 0;
+    audio.play = async () => {
+      plays += 1;
+      ended = true; // 播放开始即视为播完，测试不做真实计时
+    };
+
+    const reply = doc.querySelector('.question-common-abs-reply')!;
+    const fakeParser = {
+      parseAll: () => [{ number: 1, text: '听力题', q_type: 'SELF_CHECK', element: reply }],
+      incomplete: false,
+      pageNeedsAnswer: () => ({ needsAnswer: true, nonAnswerContainers: 0 }),
+    } as never;
+    const logs: string[] = [];
+    const orch = new TaskOrchestrator({
+      doc, win, config: DEFAULT_CONFIG,
+      v2Parser: fakeParser, v2Executor: { execute: async () => true } as never,
+      aiClient: null, answerProvider: null,
+      sleepFn: async () => undefined,
+      log: (message: string) => logs.push(message),
+    });
+
+    await orch.solveV2Task({ doc, win, readyTimeoutMs: 0, autoSubmit: false });
+
+    expect(plays).toBe(1);
+    expect(logs.some((message) => message.includes('本页有 1 段音频'))).toBe(true);
+    expect(logs.some((message) => message.includes('播放完成'))).toBe(true);
+  });
+
   it('配置默认开启自动化规则且无题等待为 1 分钟', () => {
     const config = validateConfig({});
     expect(config.no_question_wait_ms).toBe(60000);

@@ -1306,6 +1306,13 @@ export class WorkbenchUI {
     );
     this._switchRow(
       group,
+      '播放听力音频',
+      'play_page_audio',
+      '听力题先播完音频',
+      '听力页先把本页音频正常播完再作答；被浏览器拦截时改静音播放',
+    );
+    this._switchRow(
+      group,
       '休息提醒',
       'rest_reminder_enabled',
       '点「我已知晓」后停 5 分钟',
