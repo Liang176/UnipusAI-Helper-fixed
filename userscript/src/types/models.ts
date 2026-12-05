@@ -97,6 +97,10 @@ export interface RecordItem {
   lines?: string[];
   vocab?: boolean;
   role_play?: boolean;
+  /** 该条已批改（页面上已有准确度/流利度/完整度分数），求解器应跳过不重复录制。 */
+  scored?: boolean;
+  /** 该条已得分（用于跳过判断与日志）。 */
+  score?: number;
   group_type?: string;
   duration?: number;
   [key: string]: unknown;
@@ -222,7 +226,7 @@ export interface GradingRecord {
 }
 
 export type SkipRecordMode = 'off' | 'follow_aloud' | 'all';
-export type TtsEngine = 'openai' | 'custom' | 'off';
+export type TtsEngine = 'openai' | 'custom' | 'youdao' | 'off';
 
 export interface UserConfig {
   api_key: string;
@@ -255,6 +259,11 @@ export interface UserConfig {
   tts_model: string;
   tts_voice: string;
   tts_custom_url: string;
+  /**
+   * TTS 引擎为 `off` 时，朗读类题目是否自动改用「有道发音」（免密钥）。
+   * 默认开启：否则逐条朗读题永远拿不到音频。
+   */
+  tts_auto_youdao: boolean;
   auto_submit: boolean;
   video_playback_rate: number;
   exclude_ungraded: boolean;

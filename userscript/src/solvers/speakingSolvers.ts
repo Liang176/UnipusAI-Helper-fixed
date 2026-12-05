@@ -1186,14 +1186,72 @@ function rowState(row: Element): RecordRowState {
   };
 }
 
-function recordRowOf(button: Element): Element {
-  return (
-    button.closest(
-      '.oral-study-sentence, .oral-paragraph-container, .record-button-group, .question-video-dub-pc .question-common-abs-reply > .item',
-    ) ??
-    button.parentElement ??
-    button
+const READ_ALOUD_SCORE_LABEL =
+  /(准确度|流利度|完整度|发音|语调|accuracy|fluency|integrity|pronunciation)\s*[：:]?\s*(\d{1,3})/i;
+const READ_ALOUD_SCORE_STRIP =
+  /(准确度|流利度|完整度|发音|语调|accuracy|fluency|integrity|pronunciation)\s*[：:]?\s*\d{1,3}/gi;
+
+/** 逐条朗读行已有评分则返回该分数（页面文本「准确度：93」是唯一可靠信号）。 */
+export function readAloudScoreOf(row: Element | null | undefined): number | null {
+  if (!row) return null;
+  const match = READ_ALOUD_SCORE_LABEL.exec(textOf(row));
+  if (!match) return null;
+  const value = Number(match[2]);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** 行分数：`.score_layout` 优先，其次「准确度/流利度/完整度」标签。 */
+function rowScoreOf(row: Element): number | null {
+  const state = rowState(row);
+  if (state.score !== null) return state.score;
+  return readAloudScoreOf(row);
+}
+
+/**
+ * 朗读文本清洗：
+ * - 去掉「准确度：93」这类评分标签（读出来会被识别成无关内容）；
+ * - 中英混排（英文表达 + 中文释义）时只保留英文，中文释义不参与朗读。
+ */
+export function speechReadyText(raw: string): string {
+  const text = cleanText(String(raw ?? '').replace(READ_ALOUD_SCORE_STRIP, ' '));
+  if (!text) return '';
+  if (!/[A-Za-z]{2}/.test(text)) return text;
+  const cjk = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  if (cjk === 0) return text;
+  if (cjk / text.length >= 0.5) return text;
+  return cleanText(text.replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, ' '));
+}
+
+/**
+ * 录音按钮所属的「一条」范围（与解析器的行判定保持一致）。
+ *
+ * 逐条朗读题每行只有图标区，`button.parentElement` 是空文本的图标包裹层；
+ * 传入该条台词后逐层向上找「含这句台词且只有 1 个录音按钮」的最小祖先，
+ * 分数、原声、录音态才不会查错节点。
+ */
+function recordRowOf(button: Element, expectedText = ''): Element {
+  const known = button.closest(
+    '.oral-study-sentence, .oral-paragraph-container, .record-button-group, .question-video-dub-pc .question-common-abs-reply > .item',
   );
+  if (known) return known;
+  const needle = cleanText(expectedText).toLowerCase();
+  let node: Element | null = button.parentElement;
+  let fallback: Element = button;
+  let outside: Element | null = null;
+  let depth = 0;
+  while (node && depth < 8) {
+    const count = node.querySelectorAll(RECORD_BUTTON_SELECTOR).length;
+    if (count > 1) break;
+    const text = textOf(node).toLowerCase();
+    if (count === 1 && text) {
+      if (!needle || text.includes(needle)) return node;
+      outside = outside ?? node;
+    }
+    fallback = node;
+    node = node.parentElement;
+    depth += 1;
+  }
+  return outside ?? fallback;
 }
 
 /** 逐句跟读 / 视频配音 / 自由口语：逐行虚拟麦克风录音（首轮 + 缺失行补录）。 */
@@ -1245,15 +1303,28 @@ export async function solveRecordItems(
   }
 
   const sleepFn = sleepDeps(deps);
+  const preScored = targets.filter((target) => {
+    const score = rowScoreOf(recordRowOf(target.button, String(target.item.text ?? '')));
+    return score !== null && score >= 60;
+  }).length;
+  log(
+    `   逐条录音：共 ${targets.length} 条${preScored ? `，其中 ${preScored} 条已有分数（跳过）` : ''}`,
+  );
 
   const recordRow = async (index: number): Promise<boolean> => {
     if (deps.signal?.aborted) return false;
     const target = targets[index];
     const button = target.button;
     const item = target.item;
-    const row = recordRowOf(button);
+    const row = recordRowOf(button, String(item.text ?? ''));
+    // 逐条朗读题：已打过分的条目不重录，避免把 93/92/100 的成绩刷掉
+    const existingScore = rowScoreOf(row);
+    if (existingScore !== null && existingScore >= 60) {
+      log(`   第 ${index + 1} 条已有分数 ${existingScore}，跳过`);
+      return true;
+    }
     const mediaUrl = String(item.url ?? '') || audioSrc(row);
-    const ownText = mediaUrl ? '' : cleanText(String(item.text ?? item.prompt ?? ''));
+    const ownText = mediaUrl ? '' : speechReadyText(String(item.text ?? item.prompt ?? ''));
     let bytes: ArrayBuffer | null = null;
 
     if (mediaUrl) {
@@ -1261,9 +1332,10 @@ export async function solveRecordItems(
     } else if (ownText) {
       // B-3：自带台词 → 直接 TTS 读原文，绝不调用 AI 编造 150 词独白
       if (!deps.synthesizer?.synthesize) {
-        log('   TTS 已关闭，跳过该题');
+        log('   TTS 已关闭且未找到原声，跳过该题（设置 →「朗读题免密钥发音」打开即可用有道发音）');
         return false;
       }
+      log(`   朗读「${ownText.slice(0, 60)}」`);
       try {
         bytes = await deps.synthesizer.synthesize(ownText);
       } catch {
@@ -1326,6 +1398,9 @@ export async function solveRecordItems(
           () => {
             const current = rowState(row);
             if (current.score !== null) return current.score >= 60;
+            // 逐条朗读题没有 `.score_layout`，分数以「准确度：93」文本出现
+            const textScore = readAloudScoreOf(row);
+            if (textScore !== null) return textScore >= 60;
             // 必须看到**新的**上传/新录音：行内原本就有样音 audio 不算成功
             return (
               current.uploaded > baseline.uploaded || current.blob > baseline.blob
@@ -1334,8 +1409,8 @@ export async function solveRecordItems(
           timeout,
           500,
         );
-        const finalState = rowState(row);
-        ok = finished && (finalState.score === null || finalState.score >= 60);
+        const finalScore = rowScoreOf(row);
+        ok = finished && (finalScore === null || finalScore >= 60);
       } catch {
         // 中止 / sleep 被 reject：本行按失败处理，不抛出
         ok = false;

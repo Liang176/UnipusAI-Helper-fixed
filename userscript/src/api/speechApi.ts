@@ -196,6 +196,67 @@ export interface SpeechSynthesizeOptions {
   model?: string;
 }
 
+// --------------------------------------------------------------------------- //
+// 有道发音（免密钥）
+// --------------------------------------------------------------------------- //
+
+export const YOUDAO_TTS_URL = 'https://dict.youdao.com/dictvoice';
+/** 有道发音单次请求的安全文本长度（超出会被截断）。 */
+export const YOUDAO_CHUNK_LIMIT = 170;
+
+/**
+ * 把长文本切成 ≤`limit` 的片段：优先在句末标点切，其次在逗号/空格切。
+ * 有道发音对超长文本会静默截断，段落朗读必须分片后再拼接。
+ */
+export function youdaoChunks(text: string, limit = YOUDAO_CHUNK_LIMIT): string[] {
+  const value = String(text ?? '').trim();
+  if (!value) return [];
+  if (value.length <= limit) return [value];
+  const sentences = value.split(/(?<=[.!?;:])\s+/);
+  const chunks: string[] = [];
+  let current = '';
+  const push = (piece: string): void => {
+    const trimmed = piece.trim();
+    if (trimmed) chunks.push(trimmed);
+  };
+  for (const sentence of sentences) {
+    let rest = sentence;
+    while (rest.length > limit) {
+      if (current) {
+        push(current);
+        current = '';
+      }
+      // 先找逗号/空格，再退化为硬切
+      let cut = rest.lastIndexOf(',', limit);
+      if (cut < limit * 0.5) cut = rest.lastIndexOf(' ', limit);
+      if (cut < limit * 0.5) cut = limit;
+      push(rest.slice(0, cut));
+      rest = rest.slice(cut).trim();
+    }
+    if (!rest) continue;
+    if ((current ? `${current} ${rest}` : rest).length <= limit) {
+      current = current ? `${current} ${rest}` : rest;
+    } else {
+      push(current);
+      current = rest;
+    }
+  }
+  push(current);
+  return chunks;
+}
+
+function concatBuffers(buffers: ArrayBuffer[]): ArrayBuffer {
+  if (buffers.length === 1) return buffers[0];
+  const total = buffers.reduce((sum, item) => sum + item.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const buffer of buffers) {
+    merged.set(new Uint8Array(buffer), offset);
+    offset += buffer.byteLength;
+  }
+  return merged.buffer;
+}
+
 export class SpeechSynthesizer {
   static readonly CACHE_LIMIT = 16;
   readonly cache: Map<string, ArrayBuffer>;
@@ -234,10 +295,15 @@ export class SpeechSynthesizer {
   async synthesize(text: string, options: SpeechSynthesizeOptions = {}): Promise<ArrayBuffer | null> {
     const value = String(text ?? '').trim();
     if (!value) return null;
-    const engine = String(this._config.tts_engine ?? 'off');
+    let engine = String(this._config.tts_engine ?? 'off');
     if (engine === 'off') {
-      this._log('       TTS 已关闭，跳过合成');
-      return null;
+      if (this._config.tts_auto_youdao !== true) {
+        this._log('       TTS 已关闭，跳过合成');
+        return null;
+      }
+      // 朗读题没有音频就必然失败：未配置引擎时自动改用免密钥的有道发音
+      engine = 'youdao';
+      this._log('       TTS 未配置，自动改用有道发音（免密钥）');
     }
 
     const model = String(options.model ?? this._config.tts_model ?? 'tts-1');
@@ -245,6 +311,12 @@ export class SpeechSynthesizer {
     const key = this._cacheKey(value, voice, model);
     const cached = this.cache.get(key);
     if (cached) return cached;
+
+    if (engine === 'youdao') {
+      const buffer = await this._youdao(value, voice);
+      if (buffer) this._remember(key, buffer);
+      return buffer;
+    }
 
     let url = '';
     let body: Record<string, unknown> | null = null;
@@ -296,5 +368,44 @@ export class SpeechSynthesizer {
       this._log(`       TTS 合成失败：${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
+  }
+
+  /**
+   * 有道词典发音：`GET /dictvoice?audio=<text>&type=1|2`，免密钥。
+   * `type=1` 英式、`type=2` 美式；长文本分片请求后按 MP3 帧拼接。
+   */
+  private async _youdao(text: string, voice: string): Promise<ArrayBuffer | null> {
+    const british = /^(uk|gb|en-gb|british)$/i.test(voice.trim());
+    const chunks = youdaoChunks(text);
+    if (!chunks.length) return null;
+    const buffers: ArrayBuffer[] = [];
+    for (const chunk of chunks) {
+      const url = `${YOUDAO_TTS_URL}?audio=${encodeURIComponent(chunk)}&type=${british ? 1 : 2}`;
+      try {
+        const response = await this._transport({
+          url,
+          method: 'GET',
+          headers: { Referer: 'https://dict.youdao.com/' },
+          responseType: 'arraybuffer',
+          timeout: 30,
+        });
+        if (response.status < 200 || response.status >= 300) {
+          this._log(`       有道发音失败（HTTP ${response.status}）`);
+          return null;
+        }
+        const buffer = toArrayBuffer(response.response);
+        if (!buffer || buffer.byteLength < 512) {
+          this._log('       有道发音返回空音频');
+          return null;
+        }
+        buffers.push(buffer);
+      } catch (error) {
+        this._log(
+          `       有道发音失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+        return null;
+      }
+    }
+    return concatBuffers(buffers);
   }
 }

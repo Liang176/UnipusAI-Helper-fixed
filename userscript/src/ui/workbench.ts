@@ -1254,6 +1254,7 @@ export class WorkbenchUI {
       'tts_engine',
       this._selectInput('tts_engine', [
         ['off', '关闭'],
+        ['youdao', '有道发音（免密钥）'],
         ['openai', 'OpenAI 兼容'],
         ['custom', '自定义 HTTP'],
       ]),
@@ -1282,6 +1283,12 @@ export class WorkbenchUI {
       '自定义 TTS 地址',
       'tts_custom_url',
       this._textWithPlaceholder('tts_custom_url', 'https://api.example.com/tts'),
+    );
+    this._switchRow(
+      body,
+      '朗读题免密钥发音',
+      'tts_auto_youdao',
+      'TTS 关闭时，朗读/跟读题自动用有道发音（无需 Key）',
     );
     return folded.details;
   }

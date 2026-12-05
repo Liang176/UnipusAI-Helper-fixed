@@ -41,6 +41,7 @@ export const DEFAULT_CONFIG: UserConfig = {
   tts_model: 'tts-1',
   tts_voice: 'alloy',
   tts_custom_url: '',
+  tts_auto_youdao: true,
   auto_submit: true,
   video_playback_rate: 2,
   exclude_ungraded: false,
@@ -54,7 +55,7 @@ export const DEFAULT_CONFIG: UserConfig = {
   seek_media_to_end: true,
 };
 
-const TTS_ENGINES: readonly TtsEngine[] = ['openai', 'custom', 'off'];
+const TTS_ENGINES: readonly TtsEngine[] = ['openai', 'custom', 'youdao', 'off'];
 
 function asRecord(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -146,6 +147,10 @@ export function validateConfig(raw: unknown): UserConfig {
     tts_model: asString(data.tts_model, DEFAULT_CONFIG.tts_model),
     tts_voice: asString(data.tts_voice, DEFAULT_CONFIG.tts_voice),
     tts_custom_url: asString(data.tts_custom_url, DEFAULT_CONFIG.tts_custom_url),
+    tts_auto_youdao: truthy(
+      data.tts_auto_youdao ?? DEFAULT_CONFIG.tts_auto_youdao,
+      DEFAULT_CONFIG.tts_auto_youdao,
+    ),
     auto_submit: truthy(data.auto_submit ?? DEFAULT_CONFIG.auto_submit, DEFAULT_CONFIG.auto_submit),
     video_playback_rate: playbackRate,
     exclude_ungraded: truthy(
