@@ -301,6 +301,79 @@ function containerText(root: Element, limit = 6000): string {
   return textOf(root).slice(0, limit);
 }
 
+/** 「A 正文」/「A. 正文」/「A、正文」——行首单字母当选项编号。 */
+const LETTER_HEAD_RE = /^([A-Ha-h])\s*[.、)）:：]?\s+([\s\S]+)$/;
+
+/**
+ * 兜底选项提取：选项被做成「字母徽标 + 文字」的卡片、又没有 `.option` 之类类名时，
+ * 按行首单字母 A/B/C… 把它们认出来。
+ *
+ * 触发场景（12-05 的 `While you view · Exercise 1`）：右侧是 A–H 八个方形字母卡片，
+ * `extractOptions` 的类名选择器一个都不命中，整页被当成「没有题目」。
+ *
+ * 三条护栏，避免把正文段落误当选项：
+ * 1. 只认最内层元素（包含同字母候选的祖先＝整张列表，剔除）；
+ * 2. 字母必须从 A 开始且连续；
+ * 3. 至少 3 个字母。
+ */
+function extractLetteredOptions(root: Element, win?: Window | null): OptionItem[] {
+  const candidates: Array<{ letter: string; element: Element; text: string }> = [];
+  const push = (letter: string, element: Element, text: string): void => {
+    const body = cleanText(text);
+    if (!body) return;
+    candidates.push({ letter: letter.toUpperCase(), element, text: body });
+  };
+  for (const element of queryAllRaw(root, 'div, li, label, tr, a, button')) {
+    const text = textOf(element);
+    if (!text || text.length > 400) continue;
+    if (!isReallyVisible(element, win)) continue;
+    const head = LETTER_HEAD_RE.exec(text);
+    if (head) {
+      push(head[1], element, text.replace(LETTER_HEAD_RE, '$2'));
+      continue;
+    }
+    // 「字母徽标 + 文字」两段式：徽标是首个子元素且只有单个字母，
+    // 文本拼接后是 `AThe functions of…`（中间没有空格），靠前缀正则认不出来。
+    const badge = element.firstElementChild;
+    if (!badge) continue;
+    const badgeText = textOf(badge);
+    if (!/^[A-Ha-h]$/.test(badgeText)) continue;
+    push(badgeText, element, text.slice(1));
+  }
+  if (candidates.length < 3) return [];
+  const innermost = candidates.filter(
+    (item) =>
+      !candidates.some(
+        (other) => other !== item && other.letter === item.letter && item.element.contains(other.element),
+      ),
+  );
+  const byLetter = new Map<string, { element: Element; text: string }>();
+  for (const item of innermost) {
+    const prev = byLetter.get(item.letter);
+    if (!prev || item.text.length > prev.text.length) {
+      byLetter.set(item.letter, { element: item.element, text: item.text });
+    }
+  }
+  const letters = [...byLetter.keys()].sort();
+  if (letters.length < 3) return [];
+  for (let index = 0; index < letters.length; index += 1) {
+    if (letters[index] !== String.fromCharCode(65 + index)) return [];
+  }
+  return letters.map((letter) => {
+    const item = byLetter.get(letter)!;
+    // `item.text` 已是剥掉字母编号后的正文，这里不能再剥一次：
+    // 选项 E 的正文 `A typical type of Chinese tea…` 会被误当成前缀 A 吃掉。
+    const text = cleanText(item.text);
+    (item.element as unknown as { __letter?: string }).__letter = letter;
+    return {
+      letter,
+      text,
+      element: item.element,
+      is_selected: optionSelected(item.element),
+    };
+  });
+}
+
 function hasCjk(text: string): boolean {
   return /[\u4e00-\u9fa5]/.test(text);
 }
@@ -352,6 +425,13 @@ function isMultipleChoice(container: Element, directions: string, title: string)
   ) {
     return true;
   }
+  // 「以下哪些（方面/陈述）被提到」天然是多选：单数才可能是单选。
+  if (/\bwhich of the following (?:are|were)\b/i.test(instructions)) return true;
+  if (/\b(?:are|were)\s+mentioned\b/i.test(instructions)) return true;
+  if (/\ball (?:that apply|of the following|the (?:aspects|statements|items|topics))\b/i.test(instructions)) {
+    return true;
+  }
+  if (/\bcheck (?:the )?(?:aspects|statements|items|topics|points)\b/i.test(instructions)) return true;
   return false;
 }
 
@@ -696,6 +776,47 @@ const FILL_INPUT_FAMILIES: readonly string[] = [
 
 const FILL_INPUT_SELECTOR = FILL_INPUT_FAMILIES.join(', ');
 
+/** 没有 scoop 类名的普通文本框（视频/音频页的空位常是这种下划线输入框）。 */
+const GENERIC_TEXT_INPUT_SELECTOR = 'input[type="text"], input:not([type])';
+
+/**
+ * 「这一层里有作答控件」的判定选择器。
+ *
+ * 12-05 的 `While you view · Exercise 1/2` 暴露的问题：视频页外层容器里既有播放器，
+ * 又有一批空位 / A–H 选项卡片，旧判定只排除 `.option / .fe-scoop / .question-inputbox`，
+ * 于是外层容器不算纯视频、内层 `.question-video-player` 却算，整页被判成「纯视频」，
+ * 播放完毕就 `v2 任务完成：0 题`，题目根本没进解析流程。
+ */
+const ANSWER_WIDGET_HINT_SELECTOR = [
+  '.fe-scoop input',
+  '.comp-abs-input input',
+  '.scoop-input-wrapper input',
+  '.question-common-abs-choice .option',
+  '.option-wrapper .option',
+  '.banked-options .option',
+  '[data-option-value]',
+  'input[type="radio"]',
+  'input[type="checkbox"]',
+  'textarea',
+  'input[type="text"]',
+  'input:not([type])',
+].join(', ');
+
+/** 该层里是否有可见的作答控件（弹窗题里的不算，弹窗由视频流程单独处理）。 */
+function hasAnswerWidgets(root: Element | Document, win?: Window | null): boolean {
+  let nodes: Element[] = [];
+  try {
+    nodes = [...root.querySelectorAll(ANSWER_WIDGET_HINT_SELECTOR)];
+  } catch {
+    return false;
+  }
+  return nodes.some(
+    (element) =>
+      isReallyVisible(element, win) &&
+      !element.closest('.popupBox, .questionReplyBox, .video-popup'),
+  );
+}
+
 const FILL_TEXTAREA_SELECTOR = [
   'textarea.question-textarea-content',
   'textarea.question-inputbox-input',
@@ -1013,19 +1134,25 @@ export class V2QuestionParser {
           /got it/i.test(textOf(element)),
       ),
     );
-    // 12. 纯视频（必须排除作答控件：视频 + 选择/填空页不能被当成纯视频吞掉）
-    const videoTier = queryAll(
-      target,
-      '.layoutBody-container, .question-video-point-read, .video-box, .video-js, ' +
-        '.question-video-player',
-      this.win,
-    ).filter(
-      (element) =>
-        Boolean(element.querySelector('video, .video-js, .question-video-player')) &&
-        !element.querySelector(
-          '.question-common-abs-choice, .question-inputbox, .option, .fe-scoop',
-        ),
+    // 12. 纯视频：整页（内容区内）没有任何作答控件才算「纯视频」。
+    //     只看单层会导致「外层带空位、内层只有播放器」时，内层被选中 → 整页当纯视频，
+    //     播完就 0 题（12-05 While you view 的 Exercise 1/2 就是这么丢的）。
+    const contentScopes = queryAll(target, '.layout-container, .layoutBody-container', this.win);
+    const pageHasAnswers = contentScopes.some(
+      (scope) =>
+        hasAnswerWidgets(scope, this.win) ||
+        extractLetteredOptions(scope, this.win).length >= 3,
     );
+    const videoTier = pageHasAnswers
+      ? []
+      : queryAll(
+          target,
+          '.layoutBody-container, .question-video-point-read, .video-box, .video-js, ' +
+            '.question-video-player',
+          this.win,
+        ).filter(
+          (element) => Boolean(element.querySelector('video, .video-js, .question-video-player')),
+        );
     // 只保留最外层容器（`.video-box` 嵌在 `.layoutBody-container` 时不要重复解析）
     containers.push(
       videoTier.filter(
@@ -1042,9 +1169,18 @@ export class V2QuestionParser {
           ) !== null || this._hasClozeDropdownPlaceholder(element),
       ),
     );
-    // 14. 兜底容器
+    // 14. 兜底容器（只保留最外层：`.layout-reply-container` 嵌在 `.layoutBody-container`
+    //     里时若两个都返回，同一题会被解析两遍、提交两遍）
+    const fallbackTier = queryAll(
+      target,
+      '.layoutBody-container, .layout-reply-container, .reply-wrap',
+      this.win,
+    );
     containers.push(
-      queryAll(target, '.layoutBody-container, .layout-reply-container, .reply-wrap', this.win),
+      fallbackTier.filter(
+        (element) =>
+          !fallbackTier.some((other) => other !== element && other.contains(element)),
+      ),
     );
     // 15. reply 内含 textarea / fe-scoop input
     containers.push(
@@ -1317,6 +1453,9 @@ export class V2QuestionParser {
 
   private _parseVideo(container: Element): ParseResult {
     if (!container.querySelector('video, .video-js, .video-box, .question-video-player')) return null;
+    // 同一层里还有空位 / 选项卡片 → 这是「看视频做题」，不是纯视频。
+    if (hasAnswerWidgets(container, this.win)) return null;
+    if (extractLetteredOptions(container, this.win).length >= 3) return null;
     const controls = [...container.querySelectorAll(VIDEO_CONTROL_SELECTOR)].filter(
       (element) =>
         isInteractionVisible(element, this.win) &&
@@ -1810,29 +1949,57 @@ export class V2QuestionParser {
   }
 
   private _parseListeningFillIn(container: Element, directions: string): ParseResult | null {
-    const inputs = sortInputs(queryAll(container, '.fe-scoop input:not([type="hidden"])', this.win));
+    let inputs = sortInputs(
+      queryAll(
+        container,
+        '.fe-scoop input:not([type="hidden"]), .comp-abs-input input:not([type="hidden"])',
+        this.win,
+      ),
+    );
+    if (!inputs.length) {
+      inputs = sortInputs(
+        queryAll(container, GENERIC_TEXT_INPUT_SELECTOR, this.win).filter((element) =>
+          this._isAnswerInput(element),
+        ),
+      );
+    }
     if (!inputs.length) return null;
     if (container.querySelector('.option-wrapper .option, .banked-options .option')) return null;
     // B-11：用子串匹配（`Listening` / `Hearing` / `Watching` 都要命中）
     if (!includesAny(directions, LISTENING_FILL_KEYWORDS)) return null;
     if (!includesAny(directions, ['fill in', 'complete', 'blank', 'blanks'])) return null;
+    const answerRoot =
+      container.querySelector('.question-common-abs-reply') ?? container;
     const blanks: BlankItem[] = inputs.map((inp, index) => {
       const context = blankContext(inp);
+      // `blankContext` 以最近的 div/p/td 为界；空位被包在 `.comp-abs-input` 里时取不到前文，
+      // 此时回退到「向上找兄弟节点」的 extractLeadingText（视频页就是这种结构）。
+      const leading = extractLeadingText(inp, container);
+      const left = context.left || leading.leading;
+      const right = context.right || leading.trailing;
       return {
         index,
-        sentence: context.sentence,
+        sentence: context.sentence || `${left} ___ ${right}`.trim().slice(0, 200),
         label: rowLabel(inp),
-        left_context: context.left,
-        right_context: context.right,
-        hint: (() => {
-          const hint = extractLeadingText(inp, container).hint;
-          return looksLikeGivenPrefix(hint) ? hint : '';
-        })(),
+        left_context: left,
+        right_context: right,
+        hint: looksLikeGivenPrefix(leading.hint) ? leading.hint : '',
       };
     });
+    // 题干只取作答区：整层 containerText 会把播放器控件（Play / Mute / 倍速 / 字幕…）
+    // 全塞进提示词，既浪费又干扰模型。
+    const clone = answerRoot.cloneNode(true) as Element;
+    [...clone.querySelectorAll('input, textarea')].forEach((node, index) => {
+      node.replaceWith(` 【空${index + 1}】 `);
+    });
+    const body = cleanText(textOf(clone)).slice(0, 4000);
+    const parts = [
+      directions ? `【Directions】${directions}` : '',
+      body ? `【题目】${body}` : '',
+    ].filter(Boolean);
     return {
       number: 0,
-      text: containerText(container),
+      text: parts.length ? cleanText(parts.join('\n')) : containerText(container),
       q_type: QuestionType.LISTENING_FILL_IN,
       element: container,
       inputs,
@@ -1889,7 +2056,12 @@ export class V2QuestionParser {
     const chosenRoots = roots.length > 1 ? roots : [container];
     const questions: Question[] = [];
     for (const root of chosenRoots) {
-      const options = extractOptions(root, this.win);
+      let options = extractOptions(root, this.win);
+      // 类名选择器落空时，按「行首单字母」再试一次（字母卡片式选项）。
+      if (options.length < 2) {
+        const lettered = extractLetteredOptions(root, this.win);
+        if (lettered.length > options.length) options = lettered;
+      }
       if (options.length < 2) {
         if (chosenRoots.length > 1) return null;
         continue;
@@ -2107,12 +2279,23 @@ export class V2QuestionParser {
     return result;
   }
 
+  /** 普通文本框是否「作答用」：排除搜索框、只读框、弹窗里的输入。 */
+  private _isAnswerInput(element: Element): boolean {
+    if (!isReallyVisible(element, this.win)) return false;
+    if (element.closest('.popupBox, .questionReplyBox, .video-popup')) return false;
+    const field = element as HTMLInputElement;
+    if (field.disabled || field.readOnly) return false;
+    if (/搜索|search|关键词|keyword/i.test(attr(element, 'placeholder'))) return false;
+    return true;
+  }
+
   /** 容器里是否还有「不是填空」的控件：写作框、选项、拖拽词库。 */
-  private _hasNonScoopReplyWidgets(container: Element): boolean {
-    if (container.querySelector('textarea')) return true;
+  private _hasNonScoopReplyWidgets(container: Element): boolean {    if (container.querySelector('textarea')) return true;
     return Boolean(
       container.querySelector(
-        '.option-wrapper .option, .banked-options .option, [data-rbd-draggable-id]',
+        '.option-wrapper .option, .banked-options .option, [data-rbd-draggable-id], ' +
+          '.question-common-abs-choice .option, [data-option-value], input[type="radio"], ' +
+          'input[type="checkbox"], [role="radio"], [role="checkbox"]',
       ),
     );
   }
@@ -2124,11 +2307,20 @@ export class V2QuestionParser {
     material: Element | null,
   ): ParseResult | null {
     const doc = container.ownerDocument;
-    const selector =
+    const scoopSelector =
       '.fe-scoop input:not([type="hidden"]), .comp-abs-input input:not([type="hidden"]), ' +
       '.scoop-input-wrapper input:not([type="hidden"])';
-    let inputs = sortInputs(queryAll(reply, selector, this.win));
-    if (!inputs.length) inputs = sortInputs(queryAllRaw(reply, selector));
+    let inputs = sortInputs(queryAll(reply, scoopSelector, this.win));
+    if (!inputs.length) inputs = sortInputs(queryAllRaw(reply, scoopSelector));
+    // 视频/音频页的空位常常是「下划线样式的普通输入框」，没有 scoop 类名。
+    // 只在 scoop 一个都没找到时才回退，避免和已有结构抢。
+    if (!inputs.length) {
+      inputs = sortInputs(
+        queryAll(reply, GENERIC_TEXT_INPUT_SELECTOR, this.win).filter(
+          (element) => this._isAnswerInput(element),
+        ),
+      );
+    }
     if (!inputs.length) return null;
 
     // 用【空N】占位重排正文，保留空位前后的原句给模型判断词形/时态。
