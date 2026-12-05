@@ -272,6 +272,16 @@ export interface UserConfig {
   /** 词汇跟读题是否逐词录音；关闭时直接翻到最后一词（不录音）。 */
   vocab_record_enabled: boolean;
 
+  // 录音评分门禁（提交前逐条自检）
+  /** 提交前是否自动检测每条录音的评分，未达标不提交。 */
+  record_score_gate: boolean;
+  /** 录音题通过线（0–100），低于该分数的条目必须重录。 */
+  record_pass_score: number;
+  /** 自动重录轮数（每轮只重录未达标条目）。 */
+  record_gate_rounds: number;
+  /** 自动重录仍不达标时，等待人工重录的最长毫秒数。 */
+  record_gate_wait_ms: number;
+
   // 自动化任务流程规则
   /** 未检测到题目时保持当前界面等待的毫秒数（默认 60000 = 1 分钟）。 */
   no_question_wait_ms: number;

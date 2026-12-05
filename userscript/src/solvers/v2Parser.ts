@@ -19,6 +19,15 @@ import {
   safeClick,
 } from '../browser/domUtils';
 import { looksLikeGivenPrefix } from '../core/answerParser';
+import {
+  RECORD_BUTTON_SELECTOR,
+  readAloudScoreOf,
+  recordRowOf,
+  scoreLabelOfText,
+  stripRecordScoreLabels,
+} from '../core/recordScores';
+
+export { readAloudScoreOf } from '../core/recordScores';
 
 export interface SelectedCssOptions {
   /** 接受 `active` token（用于 tab 之类的 UI，不用于选项）。 */
@@ -199,70 +208,11 @@ function audioUrlOf(root: Element | null | undefined): string {
 // 逐条朗读（While you view → Vocabulary / Exercise：Listen and read aloud）
 // --------------------------------------------------------------------------- //
 
-/**
- * 朗读/跟读题的评分标签。页面上形如「准确度：93 流利度：92 完整度：100」，
- * 它既是「该条已作答」的唯一可靠信号，也绝不能混进朗读文本。
- */
-const READ_ALOUD_SCORE_LABEL = /(准确度|流利度|完整度|发音|语调|accuracy|fluency|integrity|pronunciation)\s*[：:]?\s*(\d{1,3})/i;
-const READ_ALOUD_SCORE_LABEL_ALL =
-  /(准确度|流利度|完整度|发音|语调|accuracy|fluency|integrity|pronunciation)\s*[：:]?\s*\d{1,3}/gi;
-
-/** 该条是否已有评分（first number 仅用于跳过与日志）。 */
-export function readAloudScoreOf(element: Element | null | undefined): number | null {
-  if (!element) return null;
-  const match = READ_ALOUD_SCORE_LABEL.exec(textOf(element));
-  if (!match) return null;
-  const value = Number(match[2]);
-  return Number.isFinite(value) ? value : null;
-}
-
-const RECORD_ROW_SELECTOR = [
-  '.oral-study-sentence',
-  '.oral-paragraph-container',
-  '.record-button-group',
-  '.question-video-dub-pc .question-common-abs-reply > .item',
-  '.read-aloud-item',
-  '.readaloud-item',
-  '[class*="readAloud"]',
-  '[class*="read-aloud"]',
-  '.expression-item',
-  '.sentence-item',
-  '.practice-item',
-].join(', ');
-
-/**
- * 一个录音按钮所属的「一条」范围。
- *
- * 已知容器类名优先；否则逐层向上取「只含 1 个录音按钮 + 有英文文本 + 文本不太长」的
- * 最小祖先。逐条朗读题每行只有图标区（`.ucomp-recorder`），若直接退到
- * `button.parentElement` 会拿到空文本，退到整个题目容器又会把多条并成 1 条
- * （日志表现为「整页只录 1 条、TTS 读的是题目全文」），必须靠文本判定行边界。
- */
-function recordRowScopeOf(button: Element): Element {
-  const known = button.closest(RECORD_ROW_SELECTOR);
-  if (known) return known;
-  let node: Element | null = button.parentElement;
-  let fallback: Element = button;
-  let depth = 0;
-  while (node && depth < 8) {
-    const buttons = node.querySelectorAll(RECORD_BUTTON_SELECTOR).length;
-    if (buttons > 1) break;
-    const text = textOf(node);
-    if (buttons === 1 && text.length > 0 && text.length <= 320 && /[A-Za-z]{2}/.test(text)) {
-      return node;
-    }
-    fallback = node;
-    node = node.parentElement;
-    depth += 1;
-  }
-  return fallback;
-}
-
 function looksLikeExpressionText(raw: string): boolean {
   const value = cleanText(raw);
   if (!value || value.length > 240) return false;
   if (!/[A-Za-z]{2}/.test(value)) return false;
-  if (READ_ALOUD_SCORE_LABEL.test(value)) return false;
+  if (scoreLabelOfText(value) !== null) return false;
   const cjk = (value.match(/[\u4e00-\u9fff]/g) ?? []).length;
   return cjk / value.length < 0.5;
 }
@@ -280,7 +230,7 @@ function expressionTextOf(row: Element): string {
   candidates.push(textOf(row));
   for (const candidate of candidates) {
     if (!looksLikeExpressionText(candidate)) continue;
-    return cleanText(candidate.replace(READ_ALOUD_SCORE_LABEL_ALL, ' '));
+    return stripRecordScoreLabels(candidate);
   }
   return '';
 }
@@ -911,15 +861,6 @@ const FILL_TEXTAREA_SELECTOR = [
   'textarea.question-inputbox-input',
   'textarea.scoopFill_textarea',
   'textarea',
-].join(', ');
-
-const RECORD_BUTTON_SELECTOR = [
-  '.record-icon.button-record',
-  '.button-record',
-  '.oral-record-btn',
-  '.record-btn',
-  '.record-button',
-  '[class*="record"][class*="btn"]',
 ].join(', ');
 
 const VIDEO_CONTROL_SELECTOR = [
@@ -1680,7 +1621,7 @@ export class V2QuestionParser {
     const items: RecordItem[] = [];
     const seenRows = new Set<Element>();
     for (const [buttonIndex, button] of buttons.entries()) {
-      const row = recordRowScopeOf(button);
+      const row = recordRowOf(button);
       if (seenRows.has(row)) continue;
       seenRows.add(row);
       const url = audioUrlOf(row);

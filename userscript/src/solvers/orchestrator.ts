@@ -34,6 +34,17 @@ import { sleep } from '../core/py';
 import { checkReviewItems, detectReviewStage, issueToStep } from '../core/reviewCheck';
 import { shouldSkipPublishGroupFast, shouldSkipRecordQuestion } from '../core/recordSkip';
 import {
+  clearRecordGateNotice,
+  clearRecordMarks,
+  describeFailedRows,
+  markRecordRow,
+  recordGateReport,
+  recordGateSkipped,
+  resetRecordGateSkip,
+  showRecordGateNotice,
+  type RecordRowInfo,
+} from '../core/recordScores';
+import {
   findNextPageButton,
   findVisibleSubmitButton,
   generateQuestionsSignature,
@@ -956,6 +967,21 @@ export class TaskOrchestrator {
         continue;
       }
 
+      // 录音评分门禁：提交前逐条读分，未达标的重录，仍不达标则拦住提交。
+      // 以「页面上有没有录音条目」为准，不依赖题型判定（题面可能被解析成别的题型）。
+      if (this.config.record_score_gate !== false && !sawSkippedRecord) {
+        const gate = await this._recordScoreGate(doc, recordQuestions, signal);
+        if (!gate.ok) {
+          return {
+            outcome: 'error',
+            reason: gate.reason ?? '录音评分未达标',
+            pages,
+            question_types: questionTypes,
+            answered,
+          };
+        }
+      }
+
       if (autoSubmit && needsSubmit) {
         const button = findVisibleSubmitButton(doc);
         if (button) {
@@ -1084,8 +1110,160 @@ export class TaskOrchestrator {
     return outcome;
   }
 
-  private _questionNeedsAi(question: Question): boolean {
-    const name = questionTypeName(question);
+  /** 未达标条目落在哪些题里（只重录这些题，避免整页重做）。 */
+  private _recordQuestionsOfFailed(
+    recordQuestions: Question[],
+    failed: readonly RecordRowInfo[],
+  ): Question[] {
+    const elements = failed.map((row) => row.element);
+    const matched = recordQuestions.filter((question) => {
+      const root = question.element ?? null;
+      if (!root) return false;
+      return elements.some(
+        (element) => root === element || root.contains(element) || element.contains(root),
+      );
+    });
+    if (matched.length) return matched;
+    // 题面被解析成别的题型，但页面上确有录音条目：按行合成最小 RECORD 题，
+    // 只重录未达标的那一条（`recordRowOf` 会按台词对齐到该行）。
+    const synthetic: Question[] = [];
+    const seen = new Set<Element>();
+    for (const row of failed) {
+      if (seen.has(row.element)) continue;
+      seen.add(row.element);
+      synthetic.push({
+        number: 0,
+        text: '',
+        q_type: 'RECORD',
+        element: row.element,
+        blank_count: 1,
+        record_items: [{ text: row.label, row_index: 0 }],
+      } as Question);
+    }
+    return synthetic;
+  }
+
+  /**
+   * 录音评分门禁：提交前逐条读分 → 未达标自动重录 → 仍未达标提示人工并拦住提交。
+   *
+   * 只拦「读得到分数且低于通过线」的条目；完全读不到分数的条目（平台未评分 /
+   * 结构不识别）只告警放行，否则平台一旦不展示分数就会把任务永久卡死。
+   */
+  private async _recordScoreGate(
+    doc: Document,
+    recordQuestions: Question[],
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; reason?: string }> {
+    const root = doc.body ?? doc.documentElement;
+    if (!root) return { ok: true };
+    const threshold = Math.min(100, Math.max(0, Number(this.config.record_pass_score ?? 80)));
+    let report = recordGateReport(root, threshold, this._win);
+    if (!report.rows.length) return { ok: true };
+    this._log(
+      `录音评分明细：${report.rows
+        .map((row) => `第 ${row.index} 条 ${row.score ?? '未评分'}`)
+        .join('，')}（通过线 ${threshold} 分）`,
+      'info',
+    );
+    if (report.allPassed) {
+      clearRecordMarks(root);
+      clearRecordGateNotice(doc);
+      this._log(`录音评分检测通过：${report.summary}（通过线 ${threshold} 分）`, 'success');
+      return { ok: true };
+    }
+
+    const paint = (): void => {
+      for (const row of report.failed) {
+        markRecordRow(row.element, `${row.score ?? '未评分'} 分 · 需 ≥${threshold}`);
+      }
+    };
+    paint();
+    this._log(
+      `录音评分未达标：${describeFailedRows(report.failed)}（通过线 ${threshold} 分）；${report.summary}`,
+      'warning',
+    );
+
+    const rounds = Math.max(0, Math.min(10, Number(this.config.record_gate_rounds ?? 3)));
+    for (let round = 1; round <= rounds; round += 1) {
+      if (this._stop(signal)) return { ok: false, reason: '已停止' };
+      showRecordGateNotice(doc, {
+        threshold,
+        failed: report.failed,
+        phase: 'retry',
+        round,
+        rounds,
+      });
+      const targets = this._recordQuestionsOfFailed(recordQuestions, report.failed);
+      if (!targets.length) {
+        this._log('未定位到未达标条目所属的题目，转为等待人工重录', 'warning');
+        break;
+      }
+      this._log(
+        `第 ${round}/${rounds} 轮重录：${describeFailedRows(report.failed)}（仅重录这些题）`,
+        'warning',
+      );
+      for (const question of targets) {
+        if (this._stop(signal)) return { ok: false, reason: '已停止' };
+        const outcome = await this._solveSpeaking(question, signal);
+        if (outcome === 'skipped_record' || outcome === 'skipped_no_ai') break;
+      }
+      report = recordGateReport(root, threshold, this._win);
+      if (report.allPassed) break;
+      paint();
+      this._log(`重录后仍未达标：${describeFailedRows(report.failed)}`, 'warning');
+    }
+
+    if (report.allPassed) {
+      clearRecordMarks(root);
+      clearRecordGateNotice(doc);
+      this._log(`录音评分已全部达标（${report.summary}）`, 'success');
+      return { ok: true };
+    }
+
+    // 人工兜底：持续复检，用户手动重录后自动放行；右下角也留了「本次跳过」
+    const waitMs = Math.max(5000, Math.min(600000, Number(this.config.record_gate_wait_ms ?? 90000)));
+    this._log(
+      `自动重录未达标，请手动重录高亮条目；${Math.round(waitMs / 1000)} 秒内持续复检，全部达标即放行`,
+      'warning',
+    );
+    const deadline = this.now() + waitMs;
+    // 迭代上限兜底：注入的 now/sleepFn 若不推进时间（测试或极端环境）也不会死循环
+    const maxPolls = Math.max(1, Math.ceil(waitMs / 1500) + 1);
+    for (let poll = 0; poll < maxPolls && this.now() < deadline; poll += 1) {
+      if (this._stop(signal)) return { ok: false, reason: '已停止' };
+      if (recordGateSkipped(doc)) break;
+      showRecordGateNotice(doc, { threshold, failed: report.failed, phase: 'manual' });
+      await this._sleepWith(signal)(1500);
+      report = recordGateReport(root, threshold, this._win);
+      if (report.allPassed) break;
+      paint();
+    }
+
+    if (report.allPassed) {
+      resetRecordGateSkip(doc);
+      clearRecordMarks(root);
+      clearRecordGateNotice(doc);
+      this._log(`录音评分复检通过（${report.summary}）`, 'success');
+      return { ok: true };
+    }
+    if (recordGateSkipped(doc)) {
+      this._log('已按用户选择跳过本次录音评分检测，继续提交', 'warning');
+      clearRecordGateNotice(doc);
+      return { ok: true };
+    }
+
+    showRecordGateNotice(doc, { threshold, failed: report.failed, phase: 'blocked' });
+    this._log(
+      `录音评分仍未达标（${describeFailedRows(report.failed)}），已阻止提交；请重录后重新运行本任务`,
+      'error',
+    );
+    return {
+      ok: false,
+      reason: `录音评分未达标：${describeFailedRows(report.failed)}（需 ≥${threshold} 分）`,
+    };
+  }
+
+  private _questionNeedsAi(question: Question): boolean {    const name = questionTypeName(question);
     if (name === 'SELF_CHECK' || name === 'CHECKLIST' || name === 'VOCABULARY_FLASHCARD') {
       return false;
     }

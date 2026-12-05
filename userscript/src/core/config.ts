@@ -47,6 +47,10 @@ export const DEFAULT_CONFIG: UserConfig = {
   exclude_ungraded: false,
   exclude_completed: true,
   vocab_record_enabled: true,
+  record_score_gate: true,
+  record_pass_score: 80,
+  record_gate_rounds: 3,
+  record_gate_wait_ms: 90000,
 
   no_question_wait_ms: 60000,
   random_answer_on_open: true,
@@ -147,6 +151,22 @@ export function validateConfig(raw: unknown): UserConfig {
     tts_model: asString(data.tts_model, DEFAULT_CONFIG.tts_model),
     tts_voice: asString(data.tts_voice, DEFAULT_CONFIG.tts_voice),
     tts_custom_url: asString(data.tts_custom_url, DEFAULT_CONFIG.tts_custom_url),
+    record_score_gate: truthy(
+      data.record_score_gate ?? DEFAULT_CONFIG.record_score_gate,
+      DEFAULT_CONFIG.record_score_gate,
+    ),
+    record_pass_score: Math.min(
+      100,
+      Math.max(0, Math.round(asNumber(data.record_pass_score, DEFAULT_CONFIG.record_pass_score))),
+    ),
+    record_gate_rounds: Math.min(
+      10,
+      Math.max(0, Math.round(asNumber(data.record_gate_rounds, DEFAULT_CONFIG.record_gate_rounds))),
+    ),
+    record_gate_wait_ms: Math.min(
+      600000,
+      Math.max(5000, Math.round(asNumber(data.record_gate_wait_ms, DEFAULT_CONFIG.record_gate_wait_ms))),
+    ),
     tts_auto_youdao: truthy(
       data.tts_auto_youdao ?? DEFAULT_CONFIG.tts_auto_youdao,
       DEFAULT_CONFIG.tts_auto_youdao,

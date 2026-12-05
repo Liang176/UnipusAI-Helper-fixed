@@ -1158,6 +1158,34 @@ export class WorkbenchUI {
       this._textWithPlaceholder('target_accuracy', '100 或 80-90'),
       { hint: '0–100：低于目标的题会重做' },
     );
+    this._switchRow(
+      group,
+      '录音评分门槛',
+      'record_score_gate',
+      '提交前自检',
+      '提交前逐条检查录音评分，未达标的重录；仍未达标则拦住提交',
+    );
+    this._field(
+      group,
+      '录音通过线',
+      'record_pass_score',
+      this._textWithPlaceholder('record_pass_score', '80'),
+      { hint: '0–100：低于该分数的录音条目必须重录（默认 80）' },
+    );
+    this._field(
+      group,
+      '自动重录轮数',
+      'record_gate_rounds',
+      this._textWithPlaceholder('record_gate_rounds', '3'),
+      { hint: '每轮只重录未达标的条目' },
+    );
+    this._field(
+      group,
+      '等待人工重录（秒）',
+      'record_gate_wait_ms',
+      this._textWithPlaceholder('record_gate_wait_ms', '90000'),
+      { hint: '自动重录仍不达标时，等待手动重录的时长（毫秒，默认 90000）' },
+    );
     return group;
   }
 

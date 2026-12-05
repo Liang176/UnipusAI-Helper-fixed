@@ -26,6 +26,15 @@ import { cleanSpeechScript } from '../core/answerParser';
 import { getPageWindow, gmRequestPromise } from '../core/gm';
 import { clamp, sleep } from '../core/py';
 import { shouldSkipRecordQuestion } from '../core/recordSkip';
+import {
+  RECORD_BUTTON_SELECTOR,
+  readAloudScoreOf,
+  readRecordScore,
+  recordRowOf,
+  stripRecordScoreLabels,
+} from '../core/recordScores';
+
+export { readAloudScoreOf } from '../core/recordScores';
 
 // --------------------------------------------------------------------------- //
 // 音频下载（LRU 64）
@@ -283,16 +292,6 @@ export interface SpeakingDeps {
   targetSeconds?: number;
 }
 
-const RECORD_BUTTON_SELECTOR = [
-  '.record-icon.button-record',
-  '.ucomp-recorder .button-record',
-  '.button-record',
-  '.oral-record-btn',
-  '.record-btn',
-  '.record-button',
-  '[class*="record"][class*="btn"]',
-].join(', ');
-
 function resolveWin(deps: SpeakingDeps): Window & typeof globalThis | null {
   if (deps.win) return deps.win as Window & typeof globalThis;
   if (typeof window !== 'undefined') return window as Window & typeof globalThis;
@@ -327,6 +326,9 @@ function first(root: ParentNode | null, selectors: readonly string[], win?: Wind
  * - 只接受 http(s) / data URL；
  * - 优先 `.question-audio` 内的 audio，最后回退 `.question-audio.audio-origin[title]`。
  */
+const ORIGIN_HINT = '.question-audio, .soundWrap, [class*="audio-origin"], [class*="audioOrigin"]';
+const RECORDER_HINT = '.ucomp-recorder, .record-button-wrap, [class*="recorder"], [class*="Recorder"]';
+
 function audioSrc(root: Element | null | undefined): string {
   if (!root) return '';
   const seen = new Set<Element>();
@@ -335,6 +337,8 @@ function audioSrc(root: Element | null | undefined): string {
     if (seen.has(node)) continue;
     seen.add(node);
     if (node.closest('.audio-replay')) continue;
+    // 录音区里的音频是「我的录音」，不是原声；除非它同时带原声标记
+    if (node.closest(RECORDER_HINT) && !node.closest(ORIGIN_HINT)) continue;
     const src = String(node.getAttribute('src') ?? node.getAttribute('data-src') ?? '').trim();
     if (!/^(https?:|data:)/i.test(src)) continue;
     usable.push({ element: node, src });
@@ -1186,25 +1190,11 @@ function rowState(row: Element): RecordRowState {
   };
 }
 
-const READ_ALOUD_SCORE_LABEL =
-  /(准确度|流利度|完整度|发音|语调|accuracy|fluency|integrity|pronunciation)\s*[：:]?\s*(\d{1,3})/i;
-const READ_ALOUD_SCORE_STRIP =
-  /(准确度|流利度|完整度|发音|语调|accuracy|fluency|integrity|pronunciation)\s*[：:]?\s*\d{1,3}/gi;
-
-/** 逐条朗读行已有评分则返回该分数（页面文本「准确度：93」是唯一可靠信号）。 */
-export function readAloudScoreOf(row: Element | null | undefined): number | null {
-  if (!row) return null;
-  const match = READ_ALOUD_SCORE_LABEL.exec(textOf(row));
-  if (!match) return null;
-  const value = Number(match[2]);
-  return Number.isFinite(value) ? value : null;
-}
-
 /** 行分数：`.score_layout` 优先，其次「准确度/流利度/完整度」标签。 */
 function rowScoreOf(row: Element): number | null {
   const state = rowState(row);
   if (state.score !== null) return state.score;
-  return readAloudScoreOf(row);
+  return readRecordScore(row);
 }
 
 /**
@@ -1213,45 +1203,13 @@ function rowScoreOf(row: Element): number | null {
  * - 中英混排（英文表达 + 中文释义）时只保留英文，中文释义不参与朗读。
  */
 export function speechReadyText(raw: string): string {
-  const text = cleanText(String(raw ?? '').replace(READ_ALOUD_SCORE_STRIP, ' '));
+  const text = stripRecordScoreLabels(String(raw ?? ''));
   if (!text) return '';
   if (!/[A-Za-z]{2}/.test(text)) return text;
   const cjk = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
   if (cjk === 0) return text;
   if (cjk / text.length >= 0.5) return text;
   return cleanText(text.replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, ' '));
-}
-
-/**
- * 录音按钮所属的「一条」范围（与解析器的行判定保持一致）。
- *
- * 逐条朗读题每行只有图标区，`button.parentElement` 是空文本的图标包裹层；
- * 传入该条台词后逐层向上找「含这句台词且只有 1 个录音按钮」的最小祖先，
- * 分数、原声、录音态才不会查错节点。
- */
-function recordRowOf(button: Element, expectedText = ''): Element {
-  const known = button.closest(
-    '.oral-study-sentence, .oral-paragraph-container, .record-button-group, .question-video-dub-pc .question-common-abs-reply > .item',
-  );
-  if (known) return known;
-  const needle = cleanText(expectedText).toLowerCase();
-  let node: Element | null = button.parentElement;
-  let fallback: Element = button;
-  let outside: Element | null = null;
-  let depth = 0;
-  while (node && depth < 8) {
-    const count = node.querySelectorAll(RECORD_BUTTON_SELECTOR).length;
-    if (count > 1) break;
-    const text = textOf(node).toLowerCase();
-    if (count === 1 && text) {
-      if (!needle || text.includes(needle)) return node;
-      outside = outside ?? node;
-    }
-    fallback = node;
-    node = node.parentElement;
-    depth += 1;
-  }
-  return outside ?? fallback;
 }
 
 /** 逐句跟读 / 视频配音 / 自由口语：逐行虚拟麦克风录音（首轮 + 缺失行补录）。 */
@@ -1303,9 +1261,11 @@ export async function solveRecordItems(
   }
 
   const sleepFn = sleepDeps(deps);
+  // 通过线同时决定「跳过已录条目」与「提交前自检」：低于通过线的必须重录
+  const passScore = clamp(Number(deps.config?.record_pass_score ?? 80), 0, 100);
   const preScored = targets.filter((target) => {
     const score = rowScoreOf(recordRowOf(target.button, String(target.item.text ?? '')));
-    return score !== null && score >= 60;
+    return score !== null && score >= passScore;
   }).length;
   log(
     `   逐条录音：共 ${targets.length} 条${preScored ? `，其中 ${preScored} 条已有分数（跳过）` : ''}`,
@@ -1319,9 +1279,12 @@ export async function solveRecordItems(
     const row = recordRowOf(button, String(item.text ?? ''));
     // 逐条朗读题：已打过分的条目不重录，避免把 93/92/100 的成绩刷掉
     const existingScore = rowScoreOf(row);
-    if (existingScore !== null && existingScore >= 60) {
-      log(`   第 ${index + 1} 条已有分数 ${existingScore}，跳过`);
+    if (existingScore !== null && existingScore >= passScore) {
+      log(`   第 ${index + 1} 条已有分数 ${existingScore}（≥${passScore}），跳过`);
       return true;
+    }
+    if (existingScore !== null) {
+      log(`   第 ${index + 1} 条仅 ${existingScore} 分（需 ≥${passScore}），重新录制`);
     }
     const mediaUrl = String(item.url ?? '') || audioSrc(row);
     const ownText = mediaUrl ? '' : speechReadyText(String(item.text ?? item.prompt ?? ''));
